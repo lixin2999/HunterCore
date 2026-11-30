@@ -108,9 +108,9 @@ class ServiceTokenRequest(BaseModel):
     ttl_seconds: int | None = Field(
         default=None,
         ge=300,
-        le=2592000,
+        le=31536000,
         description=("有效期（秒）；缺省取 SERVICE_TOKEN_TTL_SECONDS（默认 604800 = 7 天），"
-                     "上限 30 天"),
+                     "上限 1 年（31536000 秒）"),
     )
 
 

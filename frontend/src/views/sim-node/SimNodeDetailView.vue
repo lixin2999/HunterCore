@@ -191,7 +191,7 @@ async function handleIssueToken(): Promise<void> {
   try {
     await ElMessageBox.confirm(
       hasToken
-        ? `将为 ${nodeId.value} 重新签发服务令牌；旧令牌仍有效直至撤销或到期，请尽快在节点侧替换。是否继续？`
+        ? `将为 ${nodeId.value} 重新签发服务令牌；签发成功后旧令牌立即失效，请同步更新节点配置。是否继续？`
         : `将为仿真端 ${nodeId.value} 签发服务令牌（代理网关下发）。令牌仅展示一次，请立即复制保存到节点。是否继续？`,
       '签发服务令牌',
       { type: 'warning', confirmButtonText: '确认签发', cancelButtonText: '取消' },
@@ -203,7 +203,7 @@ async function handleIssueToken(): Promise<void> {
   try {
     const result = await issueSimNodeToken(nodeId.value)
     await ElMessageBox.alert(
-      `服务令牌（仅展示一次，请立即复制）：\n\n${result.access_token}`,
+      `服务令牌（仅展示一次，请立即复制）：\n\n${result.access_token}\n\n到期时间：${result.expires_at ? formatDateTimeString(result.expires_at) : '未知'}`,
       '服务令牌已签发',
       { type: 'warning', confirmButtonText: '我已安全保存', customClass: 'sim-token-alert' },
     )

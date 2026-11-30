@@ -67,7 +67,7 @@ class Settings(HunterBaseConfig):
     # 非交互组件（脚本/仿真等 bag 上传）使用独立 Bearer Token，会话键 session:service:{client_id}，
     # 与用户单会话 session:{user_id} 完全隔离：用户登录/刷新/登出不会使服务令牌失效
     service_token_ttl_seconds: int = 604800       # 默认 7 天（与 Refresh Token 同档）
-    service_token_max_ttl_seconds: int = 2592000  # 签发请求 ttl_seconds 上限（30 天）
+    service_token_max_ttl_seconds: int = 31536000  # 签发请求 ttl_seconds 上限（1 年，供无人值守仿真节点）
     service_token_role: str = "data-uploader"     # 服务角色（仅上传端点认可，不入 data:read/data:execute 白名单）
     service_token_issue_roles: str = "admin"      # 允许签发/撤销服务令牌的控制台角色
 

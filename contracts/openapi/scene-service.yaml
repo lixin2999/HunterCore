@@ -828,9 +828,11 @@ paths:
       tags: [sim-node]
       summary: 为仿真节点签发服务令牌（代理 api-gateway；access_token 一次性返回、不落日志）
       description: |
-        scene-service 代理调用 api-gateway `POST /api/v1/user/service-token`（请求体 `{client_id: node_id}`），
+        scene-service 代理调用 api-gateway `POST /api/v1/user/service-token`，请求体为
+        `{client_id: node_id, ttl_seconds: SIM_NODE_TOKEN_TTL_SECONDS}`（默认 31536000 秒 = 1 年），
         并更新登记表 `token_id`/`token_issued_at`。因网关会剥离 Authorization，需经 `X-Admin-Access-Token`
-        头携带原始管理员 JWT（同一 client_id 重复签发即轮换）。
+        头携带原始管理员 JWT（同一 client_id 重复签发即轮换）。响应回显网关实际 `expires_in`/`expires_at`；
+        若实际有效期被网关 `SERVICE_TOKEN_MAX_TTL_SECONDS` 截断，服务记录 `sim_node_token_ttl_capped` 告警。
       operationId: issueSimNodeToken
       parameters:
         - $ref: "#/components/parameters/SimNodeIdPath"
@@ -2244,6 +2246,7 @@ components:
           writeOnly: true
           description: 一次性服务令牌（JWT）；平台不落盘不写日志，丢失后需重新签发
         token_id: { type: string, description: 服务令牌的 jti（登记展示用；撤销按 client_id=node_id） }
+        expires_in: { type: integer, nullable: true, minimum: 1, description: 网关实际签发的令牌有效期（秒）；默认 31536000 = 1 年 }
         expires_at: { type: string, format: date-time, nullable: true, description: 令牌到期时间；永久令牌为 null }
 
     IssueCertResult:
@@ -2498,6 +2501,7 @@ x-hunter-service:
     # ---------- 仿真节点控制面与动态地址直推（V1.24.0，x-hunter-simulation-flow.node_dispatch） ----------
     - SIM_DISPATCH_MODE                     # direct（默认，固定地址）| node（按自学习地址直推节点 CARLA 管理 API）
     - SIM_NODE_LEASE_SECONDS                # 在线租约秒数（sim:node TTL 与离线判定窗口，默认 90）
+    - SIM_NODE_TOKEN_TTL_SECONDS            # 仿真节点服务令牌有效期（300 秒至 1 年，默认 31536000）
     - SIM_NODE_DEFAULT_CAPACITY             # 注册未声明 capacity 时的默认可并发数（默认 1）
     - SIM_NODE_ROLES                        # 允许调用节点控制面的角色（默认 data-uploader,admin）
     - SIM_NODE_MANAGER_DEFAULT_PORT         # 节点 CARLA 管理 API 默认端口（默认 8090）

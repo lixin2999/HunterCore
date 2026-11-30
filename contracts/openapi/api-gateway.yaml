@@ -257,7 +257,9 @@ paths:
         - 调用方须携带有效控制台 Bearer Token 且角色属于 `SERVICE_TOKEN_ISSUE_ROLES`（默认 admin），
         否则 403 + 1002
         - 同一 `client_id` 重复签发覆盖旧令牌（旧令牌即刻失效，等效轮换）；
-          有效期默认 7 天（`SERVICE_TOKEN_TTL_SECONDS`），`ttl_seconds` 可缩短，上限 30 天
+          有效期默认 7 天（`SERVICE_TOKEN_TTL_SECONDS`），`ttl_seconds` 可在 300 秒至 1 年之间调整；
+          实际有效期受 `SERVICE_TOKEN_MAX_TTL_SECONDS` 上限约束。HunterSim 节点经 scene-service
+          代理签发时默认使用 1 年（`SIM_NODE_TOKEN_TTL_SECONDS`）
         - 服务令牌能力面收窄：仅数据采集上传端点（presign/complete）认可该角色，
           其余端点因不在 data:read / data:execute 白名单而返回 403 + 1002
       security:
@@ -842,9 +844,9 @@ components:
         ttl_seconds:
           type: integer
           minimum: 300
-          maximum: 2592000
+          maximum: 31536000
           nullable: true
-          description: 有效期（秒）；缺省取 SERVICE_TOKEN_TTL_SECONDS（默认 604800 = 7 天），上限 30 天
+          description: 有效期（秒）；缺省取 SERVICE_TOKEN_TTL_SECONDS（默认 604800 = 7 天），允许 300 秒至 1 年，实际值再受网关配置上限约束
 
     ServiceToken:
       type: object
@@ -1069,7 +1071,12 @@ x-hunter-service-token:
     default_env: SERVICE_TOKEN_TTL_SECONDS
     default_seconds: 604800
     max_env: SERVICE_TOKEN_MAX_TTL_SECONDS
-    max_seconds: 2592000
+    max_seconds: 31536000
+  sim_node_proxy:
+    ttl_env: SIM_NODE_TOKEN_TTL_SECONDS
+    owner_service: scene-service
+    default_seconds: 31536000
+    note: "仿真节点默认签发 1 年；scene-service 在网关实际有效期小于请求值时记录 sim_node_token_ttl_capped 告警"
   issue_roles_env: SERVICE_TOKEN_ISSUE_ROLES
   role_env: SERVICE_TOKEN_ROLE
   allowed_backends:

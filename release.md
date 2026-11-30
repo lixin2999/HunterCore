@@ -9274,7 +9274,53 @@ Date：2026-11-14
 1. `git pull`。
 2. **无需数据库迁移**（本版本未动表结构，`alembic current` 应仍为 `0005_vehicle_ip_address (head)`）。
 3. 重建两个镜像并滚动：`"${C[@]}" up -d --build data-collector web-portal`。
-4. 页面验收见 §8；模拟器联调：`python -m vehicle_simulator --vehicle-id HUNTER-001 …`（默认 `--ip auto`）。
+4. 页面验收见 §8；模拟器联调。
+
+   > ⚠ `tools/vehicle-simulator` 是**宿主机独立 Python 包**（独立 `pyproject`，**不打进任何服务镜像**、`pip install` 前不在 `sys.path` 上），因此部署机上裸跑 `python3 -m vehicle_simulator` 必然 `No module named vehicle_simulator`；且其 `requires-python >= 3.11`，系统 `python3` 若为 3.10 连安装都会被 pip 拒绝（须显式 `python3.11`）。
+
+   **方式 A（推荐·零安装）：借 data-collector 镜像现成的 python3.12 运行时**——镜像里已装 `confluent-kafka`/`pydantic`，只需把源码包挂进去（不进镜像），且 compose 已注入 `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` / `KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT` / `KAFKA_SASL_USERNAME|PASSWORD` ⇒ `--bootstrap/--security-protocol/--scram-*` **全部自动继承、不需要证书也不需要车端 SCRAM 口令**（走内部监听，不是车端 9093）：
+
+   ```bash
+   cd /opt/HunterCore && C=(docker compose -f infra/deploy/docker-compose.yml --project-directory .)
+   "${C[@]}" run --rm --no-deps \
+     -v "$PWD/tools/vehicle-simulator/vehicle_simulator:/opt/vsim/vehicle_simulator:ro" \
+     -e PYTHONPATH=/opt/vsim:/app \
+     data-collector -m vehicle_simulator \
+       --vehicle-id HUNTER-001 --no-video --duration 120 --ip 192.168.10.21
+   ```
+
+   ⚠ **`--ip` 必须显式给**：容器内 `auto` 探测到的是 172.x 网桥地址而非车端真实 IP，写进台账会是一条错的“车端 IP”。无 Pillow/ffmpeg 不影响数据链路（`video.py` 自动降级，`--no-video` 更干净）。
+
+   **方式 B（宿主机跑·需修 venv）：** 若 `python3.11 -m venv` 报 `ensurepip ... returned non-zero exit status 1`，是系统缺 `python3.11-venv`/ensurepip（非你的操作问题）：
+
+   ```bash
+   apt-get install -y python3.11-venv                      # 首选
+   # 无 apt 源时跳过 ensurepip，改用 get-pip 自举（需 PyPI 可达，可加 -i 清华镜像）
+   python3.11 -m venv --without-pip ~/veh-sim-venv && curl -sS https://bootstrap.pypa.io/get-pip.py | ~/veh-sim-venv/bin/python3.11
+
+   source ~/veh-sim-venv/bin/activate && pip install -e /opt/HunterCore/tools/vehicle-simulator
+   vehicle-simulator --vehicle-id HUNTER-001 --no-video --bootstrap <SERVER_IP>:9093 \
+     --scram-pass <该车一次性 SCRAM 口令> \
+     --ssl-cafile   <KAFKA_CERTS_DIR>/ca-cert.pem \
+     --ssl-certfile <VEHICLE_CERTS_DIR>/HUNTER-001/client-cert.pem \
+     --ssl-keyfile  <VEHICLE_CERTS_DIR>/HUNTER-001/client-key.pem
+   ```
+
+   9093 为严格 mTLS：CA + 客户端证书 + 私钥三者必须齐备，漏 `--ssl-cafile` 会退回系统信任链 → 私有 CA 不被信任、握手即失败。证书路径以 `.env` 的 `KAFKA_CERTS_DIR` / `VEHICLE_CERTS_DIR` 实际值为准。
+
+   两种方式均为：启动后 ≤60s 内车辆列表 IP 列应出现上报值。SCRAM 口令丢失：前端「车辆管理 → 重发口令」（一次性返回、旧口令即时失效，平台不落盘）。
+
+   **只验「ip 回写」不跑模拟器时**（发一条符合 `health.schema.json` 的消息即可）：
+
+   ```bash
+   cd /opt/HunterCore && sudo bash -c '
+     source scripts/common.sh; load_env
+     kafka_tool_cli kafka-console-producer.sh --bootstrap-server localhost:9092 \
+       --topic hunter.HUNTER-001.health' <<'JSON'
+{"vehicle_id":"HUNTER-001","timestamp":1724035201.0,"status":"online_idle","ip":"192.168.10.21","system":{"cpu_usage":45.2,"gpu_usage":62.8,"memory_usage_mb":18500,"gpu_temp":68.5,"cpu_temp":65.2,"network_rssi":-65,"network_latency_ms":45}}
+JSON
+   ```
+   （回写取消息**体内** `vehicle_id`/`ip`，不依赖 Kafka 分区 key；`ip` 值非法只记 `health_ip_invalid_ignored` WARN 不落库。）
 
 **实机回报（待回填）**：
 
@@ -9315,8 +9361,92 @@ Date：2026-11-14
   若认为应归入单独提交，`git checkout HEAD -- infra/k8s/base/03-configmap-contracts.yaml` 即剥出。
   **后续约定**：改 `contracts/kafka/**` 必须同批跑 `python scripts/generate_contracts_configmap.py`（否则仅 K8s 形态受影响，本地易漏）。
 
+## V1.28.2（HunterSim 节点服务令牌默认有效期延长至 1 年）
 
+Date：2026-11-30
+变更类型：缺陷修复（无人值守仿真节点认证有效期过短）；含 OpenAPI/Redis/Compose/K8s 配置同步；**需重建 `api-gateway`、`scene-service`、`web-portal` 三个镜像并重签节点令牌**
 
+### 1. 现场
 
+HunterSim 注册/心跳持续失败：
 
+```text
+[2026-11-30 09:27:07][WARNING][HunterSimNodeHeartbeat] sim_node_register_failed:
+node_id=sim-node-01, status=401, code=1003, message=Token 已过期
+```
 
+### 2. 根因
+
+- 失败发生在 api-gateway JWT 鉴权阶段，不是 `SIM_NODE_LEASE_SECONDS=90` 的节点在线租约。
+- HunterSim 仅持有静态 `HUNTER_CORE_SIM_NODE_SERVICE_TOKEN`，没有刷新/续签机制。
+- 通用服务令牌默认 7 天、请求上限 30 天；scene-service 的仿真节点代理签发只传 `client_id`，无法请求更长有效期。
+- 同一 `client_id` 重签会覆盖 Redis `session:service:{client_id}`，旧令牌立即失效，因此现场恢复必须重签并同步节点配置。
+
+### 3. 变更内容
+
+1. **仿真节点独立 TTL**：scene-service 新增 `SIM_NODE_TOKEN_TTL_SECONDS`，默认 `31536000` 秒（1 年），允许 300 秒至 1 年；代理签发显式传 `ttl_seconds`。
+2. **网关上限同步**：`ServiceTokenRequest.ttl_seconds` 与 `SERVICE_TOKEN_MAX_TTL_SECONDS` 默认上限由 2592000 提升至 31536000；通用默认 `SERVICE_TOKEN_TTL_SECONDS=604800` 保持 7 天不变。
+3. **实际有效期可观测**：签发响应新增 `expires_in`，保留 `expires_at`；签发日志记录实际 TTL。若网关实际值小于请求值，记录 `sim_node_token_ttl_capped` 告警，直指旧 `.env` 的 30 天上限。
+4. **前端**：签发弹窗展示到期时间；纠正重签提示为“旧令牌立即失效”。
+5. **契约/部署/文档**：同步两份 OpenAPI、Redis Key 契约、Compose、K8s ConfigMap、两份 `.env.example`、网关/部署/运维/排障/HunterSim 接入文档。
+6. **回归测试**：覆盖网关 1 年 TTL 与 Redis TTL 一致、越界拒绝、scene-service 显式代理参数/到期时间/登记字段，以及旧上限截断告警。
+
+### 4. 兼容性
+
+- 通用服务令牌默认仍为 7 天；仅 HunterSim 节点代理签发默认改为 1 年。
+- 用户 Access/Refresh Token、节点 90 秒在线租约、角色白名单、主动撤销与重签轮换语义均不变。
+- 无数据库迁移、无 Kafka 契约变更。
+- **已签发令牌的 `exp` 固定**：部署不会延长或恢复旧令牌，必须重签。
+
+### 5. 验证（本门禁实跑，Python 3.12 `.venv`）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| api-gateway 全量单测 | `pytest services/api-gateway/app/tests -q` | **98 passed** |
+| scene-service 全量单测 | `pytest services/scene-service/app/tests -q` | **536 passed**（3 条存量 Pydantic 弃用警告） |
+| 受影响 Python 文件 lint | `python -m ruff check <8 个受影响文件>` | **All checks passed** |
+| 前端类型检查与构建 | `npm --prefix frontend run build` | 类型检查通过，Vite built in 43.30s |
+| 基础设施校验 | `python scripts/verify_infra.py` | **全部通过** |
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **36 项通过，0 失败** |
+| Kafka 契约 ConfigMap | `python scripts/generate_contracts_configmap.py --check` | **通过** |
+| 本次 6 份 YAML | PyYAML `safe_load_all` | **全部解析通过** |
+
+### 6. 部署与生效
+
+> 在部署机 `/opt/HunterCore` 执行。运行期配置入口是仓库根 `.env`；`restart` 不会重读环境变量，必须用 `up -d` 重建容器。
+
+```bash
+cd /opt/HunterCore
+C=(docker compose -f infra/deploy/docker-compose.yml --project-directory .)
+
+# ① 先核对旧部署包是否显式保留 30 天上限（显式值会覆盖 compose 新默认）
+grep -E '^(SERVICE_TOKEN_MAX_TTL_SECONDS|SIM_NODE_TOKEN_TTL_SECONDS)=' .env || true
+# ② 编辑 .env，确保存在如下两行（已有键就改值，不重复追加）
+# SERVICE_TOKEN_MAX_TTL_SECONDS=31536000
+# SIM_NODE_TOKEN_TTL_SECONDS=31536000
+
+# ③ 确认 compose 实际解析值
+"${C[@]}" config | grep -E 'SERVICE_TOKEN_MAX_TTL_SECONDS|SIM_NODE_TOKEN_TTL_SECONDS'
+# ④ 重建网关、场景服务与前端
+"${C[@]}" up -d --build api-gateway scene-service web-portal
+```
+
+K8s 部署需同步 apply `infra/k8s/services/api-gateway.yaml` 与 `scene-service.yaml`，再滚动更新对应 Deployment 与前端。
+
+**恢复现场令牌**：部署完成后，在后台「仿真端管理 → 节点详情 → 签发服务令牌」重新签发，将新令牌同步到 HunterSim 并重启/重载节点。签发响应应为 `expires_in=31536000`；可用 `docker exec hunter-redis redis-cli TTL "session:service:sim-node-01"` 核对。
+
+### 7. 风险
+
+- 长有效期令牌被盗后的暴露窗口变长；保留管理员主动撤销、同 `client_id` 重签轮换与 Redis 会话强校验，不降低权限边界。
+- 存量 `.env` 若仍显式为 2592000，新令牌仍只有 30 天；已增加 `sim_node_token_ttl_capped` 告警和实机核对步骤。
+- 尚未在部署机实机重签/心跳验收，需回填实际 `expires_in`、Redis TTL 与 HunterSim 注册结果。
+
+### 8. 回滚
+
+- 代码回滚：还原本条变更并重建三个镜像；无数据库回滚项。
+- 配置回滚：将 `SERVICE_TOKEN_MAX_TTL_SECONDS` 改回 2592000，并按需缩短 `SIM_NODE_TOKEN_TTL_SECONDS`，再 `up -d` 重建网关/场景服务。
+- **配置回滚不会缩短已签发长令牌**；如需立即恢复短有效期语义，必须先撤销或重签令牌。
+
+### 9. 待办
+
+- 部署机升级后完成重签与 HunterSim 心跳验收，回填 §7 实机读数。

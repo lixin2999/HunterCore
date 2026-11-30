@@ -513,6 +513,7 @@ def test_node_dispatch_pushes_to_learned_endpoint(contract: dict[str, Any]) -> N
         "SIM_NODE_TRUST_FORWARDED_FOR",
         "SIM_NODE_ALLOWED_NETWORKS",
         "SIM_NODE_CLIENT_CACHE_MAX",
+        "SIM_NODE_TOKEN_TTL_SECONDS",
     } <= required
     assert not [key for key in required if key.startswith("SIM_TASK_")]
 

@@ -13,7 +13,7 @@ import socket
 from typing import ClassVar
 
 from hunter_common.config import HunterBaseConfig
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 
 class Settings(HunterBaseConfig):
@@ -71,6 +71,11 @@ class Settings(HunterBaseConfig):
     sim_node_client_cache_max: int = 32
 
     # ---------- 仿真端管理（V1.24.1：令牌/证书/登记） ----------
+    # 仿真节点服务令牌有效期（秒）；无人值守节点默认 1 年，可经环境变量缩短
+    sim_node_token_ttl_seconds: int = Field(
+        default=31_536_000, ge=300, le=31_536_000,
+        description="仿真节点服务令牌有效期（300 秒至 1 年）",
+    )
     # 节点证书存储根目录（与车辆证书目录独立；子目录：{node_id}/{kafka|platform}/）
     sim_node_certs_dir: str = "/data/sim-node-certs"
     # 节点 mTLS 客户端证书有效期（天）；3650 ≈ 10 年，与车辆证书一致

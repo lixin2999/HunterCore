@@ -23,6 +23,10 @@
 
 ## 安装
 
+> 本包**不打进任何服务镜像**，也不是仓库根的共享库依赖：未执行下面的 `pip install` 之前，任何目录里跑
+> `python -m vehicle_simulator` 都会报 `No module named vehicle_simulator`。依赖 `confluent-kafka`/`pydantic`/
+> `jsonschema`（`requires-python >= 3.11`），故部署机上须用 3.11+ 解释器建 venv 安装，不能直接用系统 `python3`。
+
 ```bash
 cd tools/vehicle-simulator
 pip install -e ".[dev]"          # 数据链路 + 单测

@@ -331,14 +331,16 @@ keys:
     type: "String"
     value: "JWT 服务令牌字符串（原样存储；typ=service，sub=service:{client_id}）"
     ttl_seconds: 604800
-    ttl_source: "V1.23.6：服务令牌默认 7 天（SERVICE_TOKEN_TTL_SECONDS 可调，签发请求可缩短），上限 30 天（SERVICE_TOKEN_MAX_TTL_SECONDS）"
+    ttl_source: "V1.23.6：通用服务令牌默认 7 天；V1.28.2：HunterSim 节点经 scene-service 代理签发时默认 1 年（SIM_NODE_TOKEN_TTL_SECONDS），网关统一上限 1 年（SERVICE_TOKEN_MAX_TTL_SECONDS）"
     owner_service: api-gateway
     writers: [api-gateway]
     readers: [api-gateway]
     lifecycle: |
       管理员经 POST /api/v1/user/service-token 签发时 SET key value EX <ttl>（同一 client_id 重复签发即覆盖轮换）；
       DELETE /api/v1/user/service-token/{client_id} 主动 DEL（即时撤销）；到期自然过期。
-      **用户登录/刷新/登出只操作 session:{user_id}，永不读写本键**——单会话语义仅作用于用户账号
+      **用户登录/刷新/登出只操作 session:{user_id}，永不读写本键**——单会话语义仅作用于用户账号。
+      HunterSim 节点由 scene-service 显式传 ttl_seconds=SIM_NODE_TOKEN_TTL_SECONDS（默认 31536000）；
+      节点在线租约 sim:node:{node_id} 独立按 SIM_NODE_LEASE_SECONDS（默认 90）到期。
     sensitive: true
     ops: ["SET key value EX 604800", "GET", "EXISTS", "DEL", "TTL"]
     refs:

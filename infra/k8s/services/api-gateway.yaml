@@ -48,7 +48,7 @@ data:
   # 脚本/仿真等非交互组件的独立 Bearer Token：会话键 session:service:{client_id}，
   # 与用户单会话 session:{user_id} 隔离（管理员重新登录不会使其失效）
   SERVICE_TOKEN_TTL_SECONDS: "604800"      # 默认 7 天
-  SERVICE_TOKEN_MAX_TTL_SECONDS: "2592000"  # 签发请求 ttl_seconds 上限（30 天）
+  SERVICE_TOKEN_MAX_TTL_SECONDS: "31536000" # 签发请求 ttl_seconds 上限（1 年）
   SERVICE_TOKEN_ROLE: "data-uploader"       # 仅 presign/complete 认可（不入 data:read 白名单）
   SERVICE_TOKEN_ISSUE_ROLES: "admin"        # 允许签发/撤销的控制台角色
 ---

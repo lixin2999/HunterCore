@@ -8,9 +8,12 @@
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
+
+import httpx
+import pytest
 
 from app.config import settings
 from app.services.sim_nodes import SimNodeService
@@ -40,6 +43,45 @@ class _StubRegistry:
 
     async def list_all(self) -> list[SimpleNamespace]:
         return list(self._rows)
+
+    async def exists(self, node_id: str) -> bool:
+        return any(row.node_id == node_id for row in self._rows)
+
+    async def set_token(
+        self, node_id: str, *, token_id: str, token_issued_at: datetime
+    ) -> None:
+        for row in self._rows:
+            if row.node_id == node_id:
+                row.token_id = token_id
+                row.token_issued_at = token_issued_at
+                return
+        raise AssertionError(f"未找到登记行：{node_id}")
+
+
+class _GatewayStub:
+    """记录 scene-service 代理签发请求，避免测试访问真实网关。"""
+
+    def __init__(self, *, expires_in: int = 31_536_000) -> None:
+        self.payload: dict[str, Any] = {}
+        self.headers: dict[str, str] = {}
+        self.expires_in = expires_in
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def post(
+        self, url: str, *, json: dict[str, Any], headers: dict[str, str]
+    ) -> httpx.Response:
+        self.payload = json
+        self.headers = headers
+        return httpx.Response(
+            200,
+            json={"data": {"access_token": "header.e30.signature", "expires_in": self.expires_in}},
+            request=httpx.Request("POST", url),
+        )
 
 
 def _ready_row(node_id: str = "sim-node-01") -> SimpleNamespace:
@@ -96,3 +138,57 @@ async def test_list_no_duplicate_when_node_in_both_sources() -> None:
     assert data.total == 1
     assert data.items[0].online is True
     assert data.items[0].scram_username == "sim-sim-node-01"
+
+
+async def test_issue_token_requests_configured_long_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """仿真节点签发显式携带 1 年 TTL，并回显网关实际有效期与到期时间。"""
+    assert settings.sim_node_token_ttl_seconds == 31_536_000
+    gateway = _GatewayStub()
+    monkeypatch.setattr("app.services.sim_nodes.httpx.AsyncClient", lambda **kwargs: gateway)
+    row = _ready_row()
+    svc = SimNodeService(_StubStore([]), settings, registry_store=_StubRegistry([row]))
+
+    before = datetime.now(UTC)
+    result = await svc.issue_token("sim-node-01", "admin-jwt")
+    after = datetime.now(UTC)
+
+    assert gateway.payload == {"client_id": "sim-node-01", "ttl_seconds": 31_536_000}
+    assert gateway.headers == {"Authorization": "Bearer admin-jwt"}
+    assert result.expires_in == 31_536_000
+    assert result.expires_at is not None
+    assert before + timedelta(seconds=31_536_000) <= result.expires_at
+    assert result.expires_at <= after + timedelta(seconds=31_536_000)
+    assert row.token_id == "sim-node-01"
+    assert row.token_issued_at is not None
+
+
+async def test_issue_token_warns_when_gateway_caps_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧网关配置把 1 年截断为 30 天时，回显实际值并记录可诊断告警。"""
+    gateway = _GatewayStub(expires_in=2_592_000)
+    monkeypatch.setattr("app.services.sim_nodes.httpx.AsyncClient", lambda **kwargs: gateway)
+    warnings: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "app.services.sim_nodes.logger.warning",
+        lambda event, **fields: warnings.append((event, fields)),
+    )
+    svc = SimNodeService(_StubStore([]), settings, registry_store=_StubRegistry([_ready_row()]))
+
+    result = await svc.issue_token("sim-node-01", "admin-jwt")
+
+    assert gateway.payload["ttl_seconds"] == 31_536_000
+    assert result.expires_in == 2_592_000
+    assert warnings == [
+        (
+            "sim_node_token_ttl_capped",
+            {
+                "node_id": "sim-node-01",
+                "requested_ttl": 31_536_000,
+                "effective_ttl": 2_592_000,
+                "hint": "检查 api-gateway 的 SERVICE_TOKEN_MAX_TTL_SECONDS 是否仍为旧值",
+            },
+        )
+    ]

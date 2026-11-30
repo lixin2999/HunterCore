@@ -527,11 +527,12 @@ class SimNodeService:
         registry = self._require_registry()
         await self._ensure_registry_row(node_id)
         url = f"{self._settings.apigateway_internal_url}/api/v1/user/service-token"
+        requested_ttl = self._settings.sim_node_token_ttl_seconds
         try:
             async with httpx.AsyncClient(timeout=10) as client:
                 resp = await client.post(
                     url,
-                    json={"client_id": node_id},
+                    json={"client_id": node_id, "ttl_seconds": requested_ttl},
                     headers={"Authorization": f"Bearer {bearer_token}"},
                 )
         except httpx.RequestError as exc:
@@ -547,12 +548,23 @@ class SimNodeService:
         if not access_token:
             raise ServiceUnavailableError("api-gateway 返回的服务令牌为空")
         issued_at = datetime.now(UTC)
-        expires_in = payload.get("expires_in")
-        expires_at: datetime | None = (
-            issued_at + timedelta(seconds=int(expires_in))
-            if isinstance(expires_in, int) and not isinstance(expires_in, bool)
+        raw_expires_in = payload.get("expires_in")
+        expires_in = (
+            raw_expires_in
+            if isinstance(raw_expires_in, int) and not isinstance(raw_expires_in, bool) and raw_expires_in > 0
             else None
         )
+        expires_at: datetime | None = (
+            issued_at + timedelta(seconds=expires_in) if expires_in is not None else None
+        )
+        if expires_in is not None and expires_in < requested_ttl:
+            logger.warning(
+                "sim_node_token_ttl_capped",
+                node_id=node_id,
+                requested_ttl=requested_ttl,
+                effective_ttl=expires_in,
+                hint="检查 api-gateway 的 SERVICE_TOKEN_MAX_TTL_SECONDS 是否仍为旧值",
+            )
         # token_id 取 JWT 的 jti（撤销按 client_id=node_id 走 api-gateway，jti 仅用于登记展示）
         token_id = _extract_jwt_jti(access_token) or node_id
         # 更新登记表
@@ -561,11 +573,17 @@ class SimNodeService:
             token_id=token_id,
             token_issued_at=issued_at,
         )
-        logger.info("sim_node_token_issued", node_id=node_id, token_id=token_id)
+        logger.info(
+            "sim_node_token_issued",
+            node_id=node_id,
+            token_id=token_id,
+            expires_in=expires_in,
+        )
         return IssueTokenResult(
             node_id=node_id,
             access_token=access_token,
             token_id=token_id,
+            expires_in=expires_in,
             expires_at=expires_at,
         )
 

@@ -48,6 +48,7 @@ data:
   #           ⚠ 地址不在配置里硬编：实例只绑 node_id，每次调用重新解析 ⇒ 节点 IP 漂移由心跳自愈
   SIM_DISPATCH_MODE: "direct"
   SIM_NODE_LEASE_SECONDS: "90"
+  SIM_NODE_TOKEN_TTL_SECONDS: "31536000" # HunterSim 节点服务令牌默认 1 年（与在线租约无关）
   SIM_NODE_DEFAULT_CAPACITY: "1"
   SIM_NODE_ROLES: "data-uploader,admin"    # 空 = 无任何角色可注册节点，禁止置空
   SIM_NODE_MANAGER_DEFAULT_PORT: "8090"

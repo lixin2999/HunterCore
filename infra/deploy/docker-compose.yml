@@ -475,7 +475,7 @@ services:
       # 服务令牌（契约 x-hunter-service-token，V1.23.6）：脚本/仿真等非交互组件的独立 Bearer
       # Token，会话键 session:service:{client_id}，与用户单会话 session:{user_id} 隔离
       SERVICE_TOKEN_TTL_SECONDS: ${SERVICE_TOKEN_TTL_SECONDS:-604800}
-      SERVICE_TOKEN_MAX_TTL_SECONDS: ${SERVICE_TOKEN_MAX_TTL_SECONDS:-2592000}
+      SERVICE_TOKEN_MAX_TTL_SECONDS: ${SERVICE_TOKEN_MAX_TTL_SECONDS:-31536000}
       SERVICE_TOKEN_ROLE: ${SERVICE_TOKEN_ROLE:-data-uploader}
       SERVICE_TOKEN_ISSUE_ROLES: ${SERVICE_TOKEN_ISSUE_ROLES:-admin}
     ports:
@@ -556,6 +556,8 @@ services:
       #     ⚠ 实例只绑 node_id、地址在每次调用时重新解析 ⇒ 节点换 IP 由下一次心跳自愈，无需人工处置
       SIM_DISPATCH_MODE: ${SIM_DISPATCH_MODE:-direct}
       SIM_NODE_LEASE_SECONDS: ${SIM_NODE_LEASE_SECONDS:-90}
+      # HunterSim 节点服务令牌独立有效期（与 90 秒在线租约无关；网关实际值受 SERVICE_TOKEN_MAX_TTL_SECONDS 约束）
+      SIM_NODE_TOKEN_TTL_SECONDS: ${SIM_NODE_TOKEN_TTL_SECONDS:-31536000}
       SIM_NODE_DEFAULT_CAPACITY: ${SIM_NODE_DEFAULT_CAPACITY:-1}
       # ⚠ 不可留空：空 = 无任何角色可注册节点（所有注册/心跳 403）
       SIM_NODE_ROLES: ${SIM_NODE_ROLES:-data-uploader,admin}

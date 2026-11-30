@@ -60,6 +60,7 @@ API 网关：统一接入、JWT 认证鉴权、五级限流熔断、路由转发
 | 失效路径 | 重新登录 / 刷新 / 登出 | 重新签发（轮换）/ DELETE 撤销 / 到期 |
 
 - 签发/撤销需控制台 Bearer + `SERVICE_TOKEN_ISSUE_ROLES`（默认 admin），否则 403 + 1002
+- 通用服务令牌默认 7 天；HunterSim 节点改由 scene-service 代理签发，默认 **1 年**（`SIM_NODE_TOKEN_TTL_SECONDS=31536000`）。`ttl_seconds` 允许 300 秒至 1 年，实际值受 `SERVICE_TOKEN_MAX_TTL_SECONDS` 约束；节点在线租约仍为独立的 90 秒
 - 服务角色默认 `data-uploader`（`SERVICE_TOKEN_ROLE`），**不**加入 `data:read`/`data:execute` 白名单
 - `get_current_user` 仅接受 `typ=access` → 服务令牌访问 `/me`、`/logout`、`/refresh`、`/change-password`、
   再签发一律 401 + 1001（避免权限升级链）；catch-all 转发接受 `access|service`
@@ -123,7 +124,7 @@ curl -s -X DELETE http://localhost:8080/api/v1/user/service-token/hunter-sim \
 | `PASSWORD_BCRYPT_ROUNDS` | 12 | bcrypt 轮次 |
 | `TRUST_FORWARDED_FOR` | true | 是否信任 `X-Forwarded-For`（直连部署建议 false） |
 | `SERVICE_TOKEN_TTL_SECONDS` | 604800 | 服务令牌默认有效期（7 天） |
-| `SERVICE_TOKEN_MAX_TTL_SECONDS` | 2592000 | 签发请求 `ttl_seconds` 上限（30 天） |
+| `SERVICE_TOKEN_MAX_TTL_SECONDS` | 31536000 | 签发请求 `ttl_seconds` 上限（1 年） |
 | `SERVICE_TOKEN_ROLE` | data-uploader | 服务令牌角色（需与 data-collector `UPLOAD_SERVICE_ROLE` 同名同值） |
 | `SERVICE_TOKEN_ISSUE_ROLES` | admin | 允许签发/撤销服务令牌的控制台角色 |
 | `JWT_SECRET_KEY`（继承共享配置） | 必须覆盖 | 生产经 K8s Secret 注入 |

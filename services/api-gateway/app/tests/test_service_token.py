@@ -117,10 +117,19 @@ async def test_issue_service_token_writes_isolated_session(
 async def test_issue_ttl_seconds_respected(
     client: AsyncClient, fake_redis: FakeRedis
 ) -> None:
-    """ttl_seconds 可缩短有效期（契约 300..2592000），会话 TTL 与返回值一致。"""
+    """ttl_seconds 可缩短有效期（契约 300..31536000），会话 TTL 与返回值一致。"""
     data = await _issue(client, await _admin_headers(client), ttl_seconds=600)
     assert data["expires_in"] == 600
     assert fake_redis.ttls[service_key()] == 600
+
+
+async def test_issue_one_year_ttl_for_unattended_clients(
+    client: AsyncClient, fake_redis: FakeRedis
+) -> None:
+    """无人值守仿真节点可签发 1 年令牌，JWT 会话 TTL 与返回值一致。"""
+    data = await _issue(client, await _admin_headers(client), ttl_seconds=31_536_000)
+    assert data["expires_in"] == 31_536_000
+    assert fake_redis.ttls[service_key()] == 31_536_000
 
 
 async def test_issue_validation_422(client: AsyncClient) -> None:
@@ -131,7 +140,7 @@ async def test_issue_validation_422(client: AsyncClient) -> None:
         {"client_id": "Hunter_Sim"},                  # 大写不符 pattern
         {"client_id": "hunter sim"},                   # 空格不符 pattern
         {"client_id": CLIENT_ID, "ttl_seconds": 299},   # 低于下限 300
-        {"client_id": CLIENT_ID, "ttl_seconds": 2592001},  # 超过上限 30 天
+        {"client_id": CLIENT_ID, "ttl_seconds": 31_536_001},  # 超过上限 1 年
     ):
         resp = await client.post(ISSUE, headers=headers, json=payload)
         assert resp.status_code == 422, payload

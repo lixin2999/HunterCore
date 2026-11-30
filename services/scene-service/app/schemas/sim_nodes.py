@@ -244,6 +244,9 @@ class IssueTokenResult(BaseModel):
         description="一次性服务令牌（JWT）；平台不落盘不写日志，丢失后需重新签发",
     )
     token_id: str = Field(..., description="服务令牌 jti（撤销时需要）")
+    expires_in: int | None = Field(
+        default=None, description="网关实际签发的令牌有效期（秒）"
+    )
     expires_at: datetime | None = Field(
         default=None, description="令牌到期时间；永久令牌为 None"
     )

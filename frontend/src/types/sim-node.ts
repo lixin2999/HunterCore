@@ -112,6 +112,8 @@ export interface IssueTokenResult {
   node_id: string
   access_token: string
   token_id: string
+  /** 网关实际签发的有效期（秒） */
+  expires_in?: number | null
   /** 令牌到期时间；永久令牌为 null */
   expires_at?: string | null
 }
