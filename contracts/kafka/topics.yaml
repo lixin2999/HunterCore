@@ -296,7 +296,8 @@ platform_topics:
 #   - 动态 Topic 不在 create-topics.sh / kafka-init Job / init-kafka.sh 静态创建，
 #     由 scene-service 在调用 CARLA 创建实例前通过 Kafka Admin API 显式创建；
 #   - 实例终态后延迟删除，删除失败由 retention 自然清理；
-#   - 消费组见 consumer-groups.yaml：vil-forwarder / data-collector-carla / data-analytics-carla / carla-vil。
+#   - 消费组见 consumer-groups.yaml：vil-forwarder / data-collector-carla / data-analytics-carla / carla-vil
+#     / hunter-sil-bridge / carla-edge-control / carla-vil-guard（V1.29.0 SIL/VIL 统一闭环）。
 # =====================================================================
 carla_topics:
   - name: "carla.{sim_id}.vil_state"
@@ -333,6 +334,64 @@ carla_topics:
     description: "仿真回传：状态/事件/指标/传感器文件通知/产物；不传文件本体"
     # V1.24.2：实例级 Topic 的生产者凭据来源由旧“运行环境手工注入”改为**节点 SCRAM 主体**（sim-{node_id}），
     #   与节点级回传通道共用同一 SCRAM 用户与证书（见 simulation_node_topics 与 scene-service x-hunter-sim-provisioning）。
+
+  # ---- V1.29.0：SIL/VIL 统一闭环（单一仿真时钟 + 真 SIL 边缘闭环 + VIL 下行安全约束） ----
+  - name: "carla.{sim_id}.vil_constraint"
+    direction: carla_to_vehicle
+    dynamic: true
+    partitions: 3
+    partition_strategy: hash(sim_id)
+    key: sim_id
+    acks: "1"                        # 实时安全约束：latest-wins，容忍偶发丢帧（车端 ttl 超时 fail-open 兜底）
+    frequency: "10Hz（latest-wins）"
+    retention_ms: 86400000           # 1 天（会话结束即清理）
+    retention_human: "1 天"
+    producer: carla-manager (HunterSim vil-mapper)
+    consumers: [vehicle (HunterEdge vil_guard_agent)]
+    schema: schemas/carla_vil_constraint.schema.json
+    lifecycle: per_simulation
+    description: |
+      VIL 下行虚拟约束（仿真→实车）：只产生「约束」（虚拟限速上限 / 虚拟危险区提示），
+      严禁产生控制指令；由实车 safety_guard 与碰撞闸/地图围栏/ESTOP 统一仲裁后输出 /cmd_vel。
+      消息携带 sim_ts/step_id/calib_version/ttl_ms；车端超时未收到新约束即失效（fail-open）。
+
+  - name: "carla.{sim_id}.edge_sensor"
+    direction: carla_to_vehicle
+    dynamic: true
+    partitions: 3
+    partition_strategy: hash(sim_id)
+    key: sim_id
+    acks: "1"                        # 高频传感器馈送：latest-wins，容忍偶发丢帧
+    frequency: "按流配置（rgb/depth/lidar/imu/ego_state，各流独立限频）"
+    retention_ms: 86400000           # 1 天
+    retention_human: "1 天"
+    producer: carla-manager (HunterSim EdgeLinkRuntime)
+    consumers: [vehicle (HunterEdge sil_bridge_agent)]
+    schema: schemas/carla_edge_sensor.schema.json
+    lifecycle: per_simulation
+    description: |
+      真 SIL 传感器馈送（仿真→车端算法栈）：信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；
+      meta 携带 phase/sim_id/scene_id/map_id，boot 帧追加 initial_pose/streams/watchdog_ms/
+      run_id/calib_version/seed（V1.29.0 统一时钟与确定性契约）。仅 SIL 联调启用，实车严禁。
+
+  - name: "carla.{sim_id}.edge_control"
+    direction: vehicle_to_carla
+    dynamic: true
+    partitions: 3
+    partition_strategy: hash(sim_id)
+    key: sim_id
+    acks: "1"                        # 控制回传：latest-wins + seq 去重，看门狗超时仿真端刹停
+    frequency: "≤50Hz（车端控制周期）"
+    retention_ms: 86400000           # 1 天
+    retention_human: "1 天"
+    producer: vehicle (HunterEdge sil_bridge_agent)
+    consumers: [carla-manager (HunterSim EdgeLinkRuntime)]
+    schema: schemas/carla_edge_control.schema.json
+    lifecycle: per_simulation
+    description: |
+      真 SIL 控制回传（车端算法栈→仿真）：{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；
+      sim_ts/step_id 绑定 CARLA 同步步进时钟（V1.29.0），仿真端按 seq latest-wins 消费，
+      首帧超时/看门狗超时 → 仿真自车刹停并上报 PAUSED。
 
 # =====================================================================
 # 二a′、仿真端节点级独立回传通道（V1.24.2 一键开通；与实例级 carla.{sim_id}.* 分离）

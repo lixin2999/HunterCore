@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_edge_sensor.schema.json",
+  "title": "HunterCore 真 SIL 传感器馈送 carla.{sim_id}.edge_sensor",
+  "description": "真 SIL 数据面（V3.9.0 引入，V1.29.0 登记契约）：HunterSim EdgeLinkRuntime 按 sim_id 隔离发布传感器帧与自车状态，HunterEdge sil_bridge_agent 消费后注入真实 ROS 2 输入话题。信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；sim_ts 为 CARLA 仿真时间（单一时钟源），wall_ts_ns 为墙钟纳秒（仅链路诊断）。meta.phase=boot 帧携带会话初始化（initial_pose/streams/watchdog_ms/run_id/calib_version/seed）。消息 key = sim_id。仅 SIL 联调启用，实车严禁。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stream", "sim_ts", "wall_ts_ns", "seq", "meta", "payload_b64"],
+  "properties": {
+    "stream": {
+      "type": "string",
+      "enum": ["rgb", "depth", "lidar", "imu", "ego_state", "session"],
+      "description": "数据流类型；session 为会话控制帧（boot/stop），payload_b64 为空"
+    },
+    "sim_ts": {
+      "type": "number",
+      "minimum": 0,
+      "description": "帧采集时刻的 CARLA 仿真时间（秒，单一时钟源；禁止用墙钟替代）"
+    },
+    "wall_ts_ns": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "帧采集时刻的墙钟纳秒（仅链路延迟诊断，不参与评估对齐）"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "单流内单调递增序号（丢帧检测）"
+    },
+    "meta": {
+      "type": "object",
+      "description": "帧元数据：{phase, sim_id, scene_id, map_id}；boot 帧追加 initial_pose/streams/watchdog_ms/run_id/calib_version/seed（V1.29.0）",
+      "properties": {
+        "phase": {"type": "string", "enum": ["boot", "run", "stop"]},
+        "sim_id": {"type": "string", "maxLength": 64},
+        "scene_id": {"type": "string", "maxLength": 64},
+        "map_id": {"type": "string", "maxLength": 64},
+        "run_id": {"type": "string", "maxLength": 128},
+        "calib_version": {"type": "string", "maxLength": 128},
+        "seed": {"type": "integer"},
+        "step_id": {"type": "integer", "minimum": 0},
+        "watchdog_ms": {"type": "integer", "minimum": 50},
+        "initial_pose": {"type": "object"},
+        "streams": {"type": "object"}
+      }
+    },
+    "payload_b64": {
+      "type": "string",
+      "description": "帧载荷 base64（图像 JPEG/PNG、点云二进制、IMU/ego_state JSON）；session 帧为空串"
+    }
+  },
+  "examples": [
+    {
+      "stream": "ego_state",
+      "sim_ts": 15.52,
+      "wall_ts_ns": 1724035200123000000,
+      "seq": 776,
+      "meta": {"phase": "run", "sim_id": "sim-20261023-0001", "scene_id": "scene-001", "map_id": "Town03", "step_id": 776},
+      "payload_b64": "eyJzcGVlZF9tcyI6IDEuNX0="
+    },
+    {
+      "stream": "session",
+      "sim_ts": 0.0,
+      "wall_ts_ns": 1724035200000000000,
+      "seq": 0,
+      "meta": {
+        "phase": "boot",
+        "sim_id": "sim-20261023-0001",
+        "scene_id": "scene-001",
+        "map_id": "Town03",
+        "run_id": "run-20261023-0001",
+        "calib_version": "cal-20261023-0001",
+        "seed": 20261023,
+        "watchdog_ms": 500,
+        "initial_pose": {"x": 100.5, "y": 50.2, "z": 0.3, "yaw": 1.5708},
+        "streams": {"rgb_fps": 10, "lidar_fps": 10, "imu_fps": 50, "ego_state_fps": 50}
+      },
+      "payload_b64": ""
+    }
+  ]
+}

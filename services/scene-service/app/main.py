@@ -57,7 +57,8 @@ from app.repositories.sim_node_registry import SimNodeRegistryStore
 from app.repositories.sim_nodes import SimNodeStore
 from app.repositories.simulations import SimTopicProvisioner, VilSessionStore
 from app.repositories.storage import get_storage
-from app.routers import engine, export, scenes, sim_nodes, simulation, templates
+from app.repositories.suite_runs import SuiteRunRepository
+from app.routers import engine, export, scenes, sim_nodes, simulation, suite_runs, templates
 from app.routers.health import router as health_router
 from app.services.engine import SceneEngineService
 from app.services.export import SceneExportService
@@ -66,6 +67,7 @@ from app.services.sim_kafka_admin import SimKafkaAdminOps
 from app.services.sim_nodes import SimNodeService
 from app.services.sim_provisioner import SimProvisioner
 from app.services.simulation import SceneSimulationService
+from app.services.suite_runner import SuiteRunnerService
 from app.services.templates import SceneTemplateService
 
 logger = get_logger("app.main")
@@ -192,17 +194,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         provisioner=await _build_sim_provisioner(app, settings),
     )
     # 场景引擎（服务私有 schema scene_engine；未初始化 DDL 时读取自动回落到内置目录）
+    concrete_repository = ConcreteScenarioRepository(app.state.db)
+    testcase_repository = TestCaseRepository(app.state.db)
+    suite_repository = SuiteRepository(app.state.db)
     app.state.engine_service = SceneEngineService(
         LogicalScenarioRepository(app.state.db),
-        ConcreteScenarioRepository(app.state.db),
+        concrete_repository,
         GenerationTaskRepository(app.state.db),
-        TestCaseRepository(app.state.db),
-        SuiteRepository(app.state.db),
+        testcase_repository,
+        suite_repository,
         settings,
         audit_repository=AuditLogRepository(app.state.db),
     )
     # 启动对账：K8s 多副本下不强制单实例，失联的 pending/running 任务置 failed（可重新提交）
     await app.state.engine_service.reconcile_generation_tasks()
+    # 测试集批量执行（V1.29.0）：复用下发后端与节点注册表；direct 模式无节点选点（store=None）
+    app.state.suite_runner_service = SuiteRunnerService(
+        suite_repository,
+        SuiteRunRepository(app.state.db),
+        testcase_repository,
+        concrete_repository,
+        settings,
+        backend=app.state.carla,
+        store=sim_node_store if settings.sim_dispatch_via_node else None,
+        topics=topic_provisioner,
+    )
+    await app.state.suite_runner_service.reconcile_runs()
     # VIL 会话启动对账（设计 6.4）：清理无实例/已终态会话，避免车辆被 TTL 阻塞 2 小时
     try:
         await asyncio.wait_for(
@@ -282,6 +299,8 @@ app.include_router(templates.router)
 app.include_router(export.router)
 app.include_router(simulation.router)
 app.include_router(sim_nodes.router)
+# suite_runs 必须先于 engine：/suites/runs/{run_id} 否则被 /suites/{suite_id} 抢先匹配（V1.29.0）
+app.include_router(suite_runs.router)
 app.include_router(engine.router)
 app.include_router(scenes.router)
 register_metrics(app, settings.service_name, version="0.1.0")

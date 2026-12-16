@@ -9450,3 +9450,75 @@ K8s 部署需同步 apply `infra/k8s/services/api-gateway.yaml` 与 `scene-servi
 ### 9. 待办
 
 - 部署机升级后完成重签与 HunterSim 心跳验收，回填 §7 实机读数。
+
+## V1.29.0（SIL/VIL 三端统一闭环：VIL 虚拟约束下行契约 + 统一时钟/标定字段 + 测试集批量执行 suite runs）
+
+Date：2026-12-16
+变更类型：功能新增（契约先行：Kafka topics/schemas/consumer-groups + OpenAPI + DDL/枚举 + verify 脚本；vil-forwarder 透传；scene-service 批量编排）；**需重建 `scene-service`、`vil-forwarder` 两个镜像并重放 DDL（`09_suite_runs.sql`，幂等）**；配套 HunterSim 3.11.0 / HunterEdge V0.4.0 同轮升级
+
+### 1. 背景
+
+- SIL 真闭环（HunterSim `edge_link` ↔ HunterEdge `sil_bridge_agent`）已存在，但控制帧无 `sim_ts/step_id`、VIL 纯单向无下行、标定无版本阻断、测试集只能逐条下发、节点 busy 直接 5001 失败。
+- 本轮三端联动：HunterSim 3.11.0（统一时钟契约/确定性种子与状态重置/VIL 约束发布/评估三组指标/多 worker 并行与租约/自包含回放包）、HunterEdge V0.4.0（sil_bridge 时钟透传/新增 vil_guard_agent/safety_guard 虚拟约束仲裁/telemetry safety 段）；HunterCore 负责**契约单一事实来源**与平台侧批量编排。
+
+### 2. 变更内容
+
+1. **Kafka 契约**：`topics.yaml` 新增 `carla.{sim_id}.vil_constraint`（下行虚拟约束，key=sim_id，latest-wins 语义，dlq=false），并登记既有 `carla.{sim_id}.edge_sensor`/`edge_control`；新增 schemas `carla_vil_constraint`/`carla_edge_sensor`/`carla_edge_control`（draft-07，`additionalProperties=false`）；扩展 `carla_vil_state`（`calibration.calib_version` + 可选 `safety` 段）、`carla_sensor_data`（信封增 `sim_ts/step_id/run_id`）、`telemetry`（可选 `safety` 段）；`consumer-groups.yaml` 登记 `carla-vil-guard`（HunterEdge vil_guard_agent 订阅 `carla.*.vil_constraint`）。**下行只产生约束（`speed_limit`/`danger_zone` + `level`），不产生指令**。
+2. **OpenAPI**：`scene-engine.yaml` 新增 `POST /suites/{suite_id}/runs`（`createSuiteRun`，202 + run_id）、`GET /suites/{suite_id}/runs`（`listSuiteRuns`）、`GET /suites/runs/{run_id}`（`getSuiteRun`）；`scene-service.yaml` 的 `x-hunter-simulation-flow` 增 `parallel_dispatch` 与 `lease_heartbeat` 说明。
+3. **DDL/枚举/ORM**：新增 `contracts/database/ddl/09_suite_runs.sql`（`scene_engine.suite_runs`/`suite_run_items`：run 状态机 9 态 CHECK、`mode sil|vil`、租约 deadline/重试上限/计数器约束，全部 `IF NOT EXISTS` 幂等）；`scripts/init-db.sh` 登记；`enums.md` 新增 §12（`SuiteRunPhase`/`SuiteRunMode`）；`orm-mapping.md` §3.5 登记服务私有 schema 边界；ORM `app/models/scene_engine.py` 对齐，DDL↔ORM 逐列由 `test_scene_engine_ddl.py` 钉住。
+4. **vil-forwarder**：`build_vil_state` 透传 telemetry 可选 `safety` 段（白名单归一：`state` 截 32 字符、`virtual_constraint_active`/`estop`/`intervention` bool、`source_timestamp` float；缺失/空则整段省略）与 `calibration.calib_version`（加入白名单键）。
+5. **scene-service suite runs**：新增 `routers/suite_runs.py` + `services/suite_runner.py` + `repositories/suite_runs.py`。按用例 `map_id` 分组 + 地图亲和选点（sim_nodes 注册表「空闲容量降序 → node_id 升序」+ 地图声明过滤 + 本 run 在途实例计数）；逐用例 `seed = SHA-256(suite_id:case_key)` 前 8 字节截 signed 63bit（不用进程盐随机的内置 `hash()`）；busy/下发 5001 → item 置 PREPARING + 指数退避重排队（基数 1s、上限 60s、`retry_count` ≤ 10）**而非失败**；租约 `lease_deadline` = 下发时刻 + 用例 timeout + 30s 宽限，巡检超时 → 强制 stop + CLEANUP 幂等回收 → 重排队或 FAILED；run 级 `status` 与 item 级 `phase` 共用 `SuiteRunPhase`；服务重启后**启动对账**把非终态 run/item 统一置 ERROR（可重新提交）；`item.result` 透传仿真端 eval 摘要与回放包 MinIO 指针（不重写）。RBAC：创建 `scene:execute`、查询 `scene:read`；**路由必须先于 `engine.router` 注册**（否则 `/suites/runs/{run_id}` 被 `/suites/{suite_id}` 抢先匹配，"runs" 解析 UUID 失败 422）。
+6. **verify_data_layer.py**：新 topic 三处同步、新 schema 校验、DDL↔ORM 检查项同步。
+7. **测试**：新增 `test_suite_runs.py`（分组/种子派生/选点亲和/busy 重排队/租约回收/状态机流转）；`test_forwarder.py` 扩展 safety/calib_version 透传；`conftest.py`/`fakes_engine.py`/`test_scene_engine_contract.py`/`test_scene_engine_ddl.py` 同步。
+
+### 3. 兼容性
+
+- 纯新增：存量 schema 只增可选键，旧生产者/消费者不受影响；telemetry 无 `safety` 段时 `vil_state` 整段省略（与旧行为一致）。
+- 单场景下发链路（run/progress/result/pause/resume/cancel）行为不变；suite runs 是新端点，不影响既有逐条下发；busy 重排队语义仅限 suite runs 内部，单场景 run 的 5001 语义不变。
+- VIL 下行约束**默认双端关闭**（仿真端 `VIL_CONSTRAINT_ENABLED=false`、车端 launch `enable_virtual_constraint=false`），需两端显式开启；`calib_version` 阻断校验由仿真端执行（会话标定与平台下发不一致 → 实例 FAILED，`calibration_mismatch`，不静默执行）。
+- DDL 幂等可重放；无数据迁移、无既有表结构变更。
+
+### 4. 验证（本门禁实跑，Python 3.12 `.venv`）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| scene-service 全量单测 | `pytest services/scene-service/app/tests -q` | **554 passed**（3 条存量 Pydantic 弃用警告） |
+| vil-forwarder 全量单测 | `pytest services/vil-forwarder/app/tests -q` | **13 passed** |
+| ruff | `ruff check services/scene-service services/vil-forwarder scripts/verify_data_layer.py` | **All checks passed** |
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **36 项通过，0 失败**（exit=0） |
+
+### 5. 部署与生效
+
+> 在部署机 `/opt/HunterCore` 执行；`restart` 不会重读代码/环境变量，必须用 `up -d --build` 重建容器。
+
+```bash
+cd /opt/HunterCore
+C=(docker compose -f infra/deploy/docker-compose.yml --project-directory .)
+
+# ① DDL 幂等重放（新增 09_suite_runs.sql；init-db.sh 全量重放安全）
+bash scripts/init-db.sh
+# ② 重建两个服务镜像并重建容器
+"${C[@]}" up -d --build scene-service vil-forwarder
+```
+
+- K8s 形态：契约 ConfigMap 需重新生成（`generate_contracts_configmap.py`）并 apply，再滚动更新 scene-service/vil-forwarder。
+- 生效判据：`POST /api/v1/scene/suites/{id}/runs` 返回 202 + run_id；`GET /suites/runs/{run_id}` 可见逐用例 phase 推进与结果引用；车端升 V0.4.0 后 `vil_state` 出现 `safety`/`calib_version`。
+- 三端配套：HunterSim 3.11.0、HunterEdge V0.4.0 同轮升级才能形成完整闭环（约束下行/统一时钟/三组评估指标）；仅升级 HunterCore 时存量行为不变。
+
+### 6. 风险
+
+- suite runs 调度协程在进程内（`BackgroundTasks`）：scene-service 重启后由启动对账把非终态 run/item 统一置 ERROR（`服务重启中断调度（启动对账），请重新提交`），需重新创建 run；多副本部署需注意单写者。
+- 尚未在部署机实机验收 suite runs 全链路（需 HunterSim 3.11.0 多端点并行），待回填实际读数。
+- `vil_constraint` 下行涉及实车安全：默认双端关闭；开启前必须确认 safety_guard 仲裁优先级（ESTOP > 碰撞闸 > 虚拟约束 > 地图围栏）与 fail-open 语义（见 HunterEdge `Deployment_Guide.md` §9.9）。
+
+### 7. 回滚
+
+- 代码回滚：还原本条变更并重建 scene-service/vil-forwarder 镜像。
+- DDL 无回滚项（新表不影响旧链路；如需清理可 `DROP TABLE scene_engine.suite_run_items, scene_engine.suite_runs`，先确认无在途 run）。
+- 在途 suite run 处置：回滚前先停止创建新 run，等待在途 run 终态或租约超时回收。
+
+### 8. 待办
+
+- 部署机升级后完成 suite runs 实机验收（多端点并行/busy 重排队/租约回收），回填 §6。
+- HunterEdge 两个 C++ gtest（虚拟约束仲裁/safety 段）待车端 colcon 复跑。
+- 前端 suite runs 页面不在本轮范围（当前走 API，用法见 `docs/场景库使用手册.md` §9）。

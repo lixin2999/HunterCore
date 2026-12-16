@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from app.services.export import SceneExportService
 from app.services.scenes import SceneService
 from app.services.sim_nodes import SimNodeService
 from app.services.simulation import SceneSimulationService
+from app.services.suite_runner import SuiteRunnerService
 from app.services.templates import SceneTemplateService
 from app.tests.fakes import (
     FakeCarlaClient,
@@ -37,6 +39,7 @@ from app.tests.fakes_engine import (
     InMemoryGenerationTaskRepository,
     InMemoryLogicalScenarioRepository,
     InMemorySuiteRepository,
+    InMemorySuiteRunRepository,
     InMemoryTestCaseRepository,
 )
 
@@ -67,6 +70,7 @@ STATE_KEYS: tuple[str, ...] = (
     "engine_service",
     "sim_node_store",
     "sim_node_service",
+    "suite_runner_service",
     "db",
     "redis",
     "storage",
@@ -116,6 +120,27 @@ def scene_env() -> Iterator[SimpleNamespace]:
         settings,
         audit_repository=audit_repository,
     )
+    # 测试集批量执行（V1.29.0）：可控时钟 + 快速 sleep（每次巡检推进 ≥1s，
+    # 退避/租约在测试内迅速到期，避免真实等待）
+    suite_runs_repository = InMemorySuiteRunRepository()
+    suite_clock = {"now": time.time()}
+
+    async def _fast_sleep(delay: float) -> None:
+        suite_clock["now"] += max(delay, 1.0)
+
+    app.state.suite_runner_service = SuiteRunnerService(
+        suite_repository,
+        suite_runs_repository,
+        testcase_repository,
+        concrete_repository,
+        settings,
+        backend=carla,
+        store=sim_node_store,
+        topics=topic_provisioner,
+        clock=lambda: suite_clock["now"],
+        sleep=_fast_sleep,
+        poll_interval_seconds=0.01,
+    )
     app.state.db = SimpleNamespace(check_connection=lambda: asyncio.sleep(0, result=True))
     app.state.redis = SimpleNamespace(ping=lambda: asyncio.sleep(0, result=True))
     state = SimpleNamespace(
@@ -136,6 +161,9 @@ def scene_env() -> Iterator[SimpleNamespace]:
         testcase_repository=testcase_repository,
         suite_repository=suite_repository,
         audit_repository=audit_repository,
+        suite_runner=app.state.suite_runner_service,
+        suite_runs_repository=suite_runs_repository,
+        suite_clock=suite_clock,
     )
     try:
         yield state

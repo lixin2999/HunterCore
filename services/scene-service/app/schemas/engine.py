@@ -18,6 +18,7 @@ from app.models.scene_engine import (
     LogicalScenarioStatus,
     RarityZone,
     SuiteItemType,
+    SuiteRunMode,
 )
 
 #: IR 逻辑场景 ID 规则（与 SceneIR.logical_id 一致）
@@ -708,6 +709,83 @@ class SceneSemanticsListResponse(ApiResponse[SceneSemanticsListData]):
     """场景语义契约目录响应（只读）。"""
 
 
+# =====================================================================
+# 五 a、测试集批量执行（V1.29.0，契约 scene-engine.yaml SuiteRun*）
+# =====================================================================
+
+
+class SuiteRunRequest(BaseModel):
+    """创建批量执行（快照当前条目；未锁定也可执行）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=128)
+    mode: SuiteRunMode = Field(default=SuiteRunMode.SIL)
+    max_parallel: int = Field(default=2, ge=1, le=8)
+    node_ids: list[str] = Field(default_factory=list, max_length=8)
+    calib_version: str | None = Field(default=None, max_length=128)
+    item_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class SuiteRunData(BaseModel):
+    """run 级状态机 + 配置快照。"""
+
+    run_id: UUID
+    suite_id: UUID
+    name: str | None = None
+    status: str
+    mode: str
+    total_items: int = 0
+    completed_items: int = 0
+    failed_items: int = 0
+    config: dict[str, Any] = Field(default_factory=dict)
+    error_message: str | None = None
+    created_by: str
+    create_time: datetime | None = None
+    update_time: datetime | None = None
+
+
+class SuiteRunItemData(BaseModel):
+    """逐用例明细（确定性种子 + 节点租约 + 评估等级 + 结果引用）。"""
+
+    run_id: UUID
+    item_id: str
+    case_key: str
+    ref_id: str
+    item_type: str
+    map_id: str = ""
+    seed: int
+    phase: str
+    node_id: str | None = None
+    instance_id: str | None = None
+    lease_deadline: datetime | None = None
+    retry_count: int = 0
+    grade: str | None = None
+    result: dict[str, Any] = Field(default_factory=dict)
+    error_message: str | None = None
+    create_time: datetime | None = None
+    update_time: datetime | None = None
+
+
+class SuiteRunDetailData(SuiteRunData):
+    items: list[SuiteRunItemData] = Field(default_factory=list)
+
+
+class SuiteRunListData(BaseModel):
+    items: list[SuiteRunData]
+    total: int
+    page: int
+    page_size: int
+
+
+class SuiteRunResponse(ApiResponse[SuiteRunDetailData]):
+    """批量执行详情响应。"""
+
+
+class SuiteRunListResponse(ApiResponse[SuiteRunListData]):
+    """批量执行分页列表响应。"""
+
+
 __all__ = [
     "BaselineData",
     "BaselineListData",
@@ -782,6 +860,13 @@ __all__ = [
     "SuiteLockRequest",
     "SuiteLockResponse",
     "SuiteResponse",
+    "SuiteRunData",
+    "SuiteRunDetailData",
+    "SuiteRunItemData",
+    "SuiteRunListData",
+    "SuiteRunListResponse",
+    "SuiteRunRequest",
+    "SuiteRunResponse",
     "TestCaseCreateRequest",
     "TestCaseData",
     "TestCaseListData",

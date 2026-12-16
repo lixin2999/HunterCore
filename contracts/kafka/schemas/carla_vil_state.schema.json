@@ -177,12 +177,33 @@
       "required": ["calibration_id"],
       "properties": {
         "calibration_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "calib_version": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "标定版本标识（V1.29.0）：三端启动前一致性校验依据，不匹配时仿真端阻断执行（calibration_mismatch）；空串 = 未启用版本校验"
+        },
         "map_x": {"type": "number"},
         "map_y": {"type": "number"},
         "map_heading": {"type": "number"},
         "odom_x": {"type": "number"},
         "odom_y": {"type": "number"},
         "odom_heading": {"type": "number"}
+      }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "实车 safety_guard 状态回灌（V1.29.0）：供仿真端孪生体显示与虚实一致性评估；缺失 = 旧版车端未上报",
+      "properties": {
+        "state": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "/safety/state 当前值（OK/SLOWDOWN/COLLISION_STOP/SCAN_TIMEOUT/CMD_TIMEOUT/ESTOP_PASS/TEST_ABORTED/MAP_EDGE_SLOWDOWN/MAP_EDGE_STOP/VIRTUAL_SLOWDOWN/VIRTUAL_STOP）"
+        },
+        "virtual_constraint_active": {"type": "boolean", "description": "虚拟约束是否正在参与仲裁"},
+        "estop": {"type": "boolean", "description": "急停是否激活"},
+        "intervention": {"type": "boolean", "description": "safety_guard 是否正在干预上游指令（限速/刹停）"},
+        "source_timestamp": {"type": "number", "description": "状态采集时间（Unix epoch 秒）"}
       }
     },
     "source_timestamp": {
@@ -217,7 +238,8 @@
       "perception": {"detected_objects": 12, "fps": 10.2, "latency_ms": 85, "object_types": {"vehicle": 5, "pedestrian": 3, "other": 4}},
       "planning": {"current_behavior": "cruise", "trajectory": [{"x": 1.0, "y": 0.0, "yaw": 0.0, "v": 1.5}]},
       "control": {"target_velocity": 1.6, "target_steer": 0.10, "velocity_error": 0.08, "steer_error": 0.02, "control_latency_ms": 5},
-      "calibration": {"calibration_id": "cal-20261023-0001", "map_x": 100.5, "map_y": 50.2, "map_heading": 1.5708, "odom_x": 0.0, "odom_y": 0.0, "odom_heading": 0.0},
+      "calibration": {"calibration_id": "cal-20261023-0001", "calib_version": "cal-20261023-0001", "map_x": 100.5, "map_y": 50.2, "map_heading": 1.5708, "odom_x": 0.0, "odom_y": 0.0, "odom_heading": 0.0},
+      "safety": {"state": "OK", "virtual_constraint_active": false, "estop": false, "intervention": false, "source_timestamp": 1724035200.1},
       "source_timestamp": 1724035200.100,
       "forwarded_at": 1724035200.135
     }

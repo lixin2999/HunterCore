@@ -127,6 +127,64 @@ def test_build_vil_state_maps_fields_and_calibration() -> None:
     assert payload["forwarded_at"] == 123.0
 
 
+def test_build_vil_state_passes_calib_version() -> None:
+    """V1.29.0：会话标定 calib_version 透传（仿真端阻断校验依据）。"""
+    session = {**SESSION, "calibration": {**SESSION["calibration"], "calib_version": "cv-2"}}
+    payload = build_vil_state(telemetry(1), session, forwarded_at=1.0)
+    assert payload["calibration"]["calib_version"] == "cv-2"
+    # 旧会话无 calib_version：键省略而非置空
+    payload = build_vil_state(telemetry(1), SESSION, forwarded_at=1.0)
+    assert "calib_version" not in payload["calibration"]
+
+
+def test_build_vil_state_safety_whitelist_passthrough() -> None:
+    """V1.29.0：telemetry.safety 白名单透传，多余键不穿透，类型归一。"""
+    frame = {
+        **telemetry(1),
+        "safety": {
+            "state": "VIRTUAL_STOP",
+            "virtual_constraint_active": True,
+            "estop": False,
+            "intervention": True,
+            "source_timestamp": 1724035200,
+            "unexpected_key": "should-not-pass",
+        },
+    }
+    payload = build_vil_state(frame, SESSION, forwarded_at=1.0)
+    assert payload["safety"] == {
+        "state": "VIRTUAL_STOP",
+        "virtual_constraint_active": True,
+        "estop": False,
+        "intervention": True,
+        "source_timestamp": 1724035200.0,
+    }
+
+
+def test_build_vil_state_safety_absent_or_invalid_omits_segment() -> None:
+    """旧版车端未上报 safety：整段省略（向后兼容）。"""
+    payload = build_vil_state(telemetry(1), SESSION, forwarded_at=1.0)
+    assert "safety" not in payload
+    # 非 dict / 空 dict / 全非法字段：同样省略
+    for bad in ("OK", {}, {"state": 123, "estop": "yes", "source_timestamp": "x"}):
+        payload = build_vil_state({**telemetry(1), "safety": bad}, SESSION, forwarded_at=1.0)
+        assert "safety" not in payload
+
+
+def test_build_vil_state_safety_state_truncated_and_typed() -> None:
+    frame = {
+        **telemetry(1),
+        "safety": {
+            "state": "A" * 40,
+            "virtual_constraint_active": "true",  # 非 bool 丢弃
+            "estop": 1,  # 非 bool 丢弃（int 不隐式转 bool）
+            "intervention": False,
+            "source_timestamp": "bad",
+        },
+    }
+    payload = build_vil_state(frame, SESSION, forwarded_at=1.0)
+    assert payload["safety"] == {"state": "A" * 32, "intervention": False}
+
+
 @pytest.mark.asyncio
 async def test_forwarder_skips_non_vil_and_publishes_immediately() -> None:
     redis = FakeRedis()

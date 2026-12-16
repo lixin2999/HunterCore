@@ -11,8 +11,8 @@
 #     x-hunter-gateway-routes）；本契约路径与 scene-service.yaml 不重叠：
 #     /logical、/generate、/concrete、/oracles、/testcases、/suites、/coverage
 #   - 路由注册顺序约束：本组路由必须先于 `/{scene_id}` 注册，否则具体路径被吞
-#   - 存储：scene_engine 为 scene-service **服务私有 schema**（7 表，见
-#     contracts/database/ddl/07_scene_engine.sql），不入共享 ORM 注册表
+#   - 存储：scene_engine 为 scene-service **服务私有 schema**（9 表，见
+#     contracts/database/ddl/07_scene_engine.sql + 09_suite_runs.sql），不入共享 ORM 注册表
 #
 # 鉴权（RBAC 资源域 scene）：
 #   读 → scene:read；写（同步/发布/批量复检/用例/测试集/锁定/取消）→ scene:create|update|delete；
@@ -61,6 +61,8 @@ tags:
     description: 判据目录与测试用例（ISO 34505）
   - name: scene-engine-suite
     description: 测试集 / 锁定 / 基线 / 差异
+  - name: scene-engine-suite-run
+    description: 测试集批量执行（V1.29.0：按地图分组并发调度 / 确定性种子 / 租约回收 / 状态机）
   - name: scene-engine-coverage
     description: 覆盖总览与盲区
 
@@ -79,7 +81,7 @@ x-hunter-service:
         group: scene-service-analytics-result
 
 x-hunter-endpoints:
-  # 25 个端点（与 services/scene-service/app/routers/engine.py 一一对应）
+  # 28 个端点（与 services/scene-service/app/routers/engine.py 一一对应）
   logical: [listLogicalScenarios, syncLogicalScenarioCatalog, getLogicalScenario,
             listLogicalScenarioVersions, validateLogicalScenario, dryRunLogicalScenario,
             publishLogicalScenario]
@@ -90,6 +92,7 @@ x-hunter-endpoints:
   oracle: [listSceneSemantics, listOracles, listTestCases, createTestCase, getTestCase, deriveTestCases]
   suite: [listScenarioSuites, createScenarioSuite, getScenarioSuite, addScenarioSuiteItems,
           lockScenarioSuite, diffScenarioSuite, listScenarioSuiteBaselines, deriveScenarioSuites]
+  suite_run: [createSuiteRun, listSuiteRuns, getSuiteRun]
   coverage: [getCoverageOverview, listCoverageGaps]
 
 paths:
@@ -768,6 +771,76 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
 
   # ===================================================================
+  # 五a、测试集批量执行（V1.29.0：SIL/VIL 统一闭环回归吞吐）
+  #   路由注册顺序约束：/suites/runs/{run_id} 必须先于 /suites/{suite_id} 注册
+  #   （否则 "runs" 会被 {suite_id} 抢先匹配）；与 engine.router 先于 scenes.router 同惯例。
+  # ===================================================================
+  /api/v1/scene/suites/{suite_id}/runs:
+    post:
+      tags: [scene-engine-suite-run]
+      summary: 创建测试集批量执行（202 + run_id；按地图分组并发调度）
+      description: >
+        逐用例 seed = hash(suite_id + case_key) 确定性派生；经 sim_nodes 注册表按容量 +
+        地图亲和选点下发（复用 sim_dispatch）；节点 busy 重排队（PREPARING + 指数退避）而非失败；
+        租约/心跳超时强制回收 + 幂等清理。测试集为空返回 422；未锁定也可执行（快照当前条目）。
+        调度语义见 scene-service.yaml `x-hunter-simulation-flow.parallel_dispatch`。
+      operationId: createSuiteRun
+      parameters:
+        - $ref: "#/components/parameters/SuiteIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SuiteRunRequest" }
+      responses:
+        "202":
+          description: 批量执行已创建（后台调度，轮询 GET /suites/runs/{run_id}）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuiteRunResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    get:
+      tags: [scene-engine-suite-run]
+      summary: 测试集批量执行历史（新→旧）
+      operationId: listSuiteRuns
+      parameters:
+        - $ref: "#/components/parameters/SuiteIdPath"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: 批量执行分页列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuiteRunListResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/scene/suites/runs/{run_id}:
+    get:
+      tags: [scene-engine-suite-run]
+      summary: 批量执行详情（run 级状态机 + 逐用例明细 / 评估等级 / 回放包引用）
+      operationId: getSuiteRun
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      responses:
+        "200":
+          description: 批量执行详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuiteRunResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ===================================================================
   # 六、覆盖分析
   # ===================================================================
   /api/v1/scene/coverage/overview:
@@ -869,6 +942,13 @@ components:
       in: path
       required: true
       description: 测试集 ID
+      schema: { type: string, format: uuid }
+
+    RunIdPath:
+      name: run_id
+      in: path
+      required: true
+      description: 批量执行 ID（V1.29.0）
       schema: { type: string, format: uuid }
 
   responses:
@@ -1883,3 +1963,114 @@ components:
                 items:
                   type: array
                   items: { $ref: "#/components/schemas/CoverageGap" }
+
+    # ---------- 测试集批量执行（V1.29.0，对应 09_suite_runs.sql） ----------
+    SuiteRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          description: 运行名称（缺省自动生成「{suite.name}-run-{时间戳}」）
+        mode:
+          type: string
+          enum: [sil, vil]
+          default: sil
+          description: 执行模式；VIL 需实车会话与下行安全约束开关（vil_constraint）
+        max_parallel:
+          type: integer
+          minimum: 1
+          maximum: 8
+          default: 2
+          description: 最大并发实例数（受节点容量与 EXECUTION_MAX_WORKERS 约束）
+        node_ids:
+          type: array
+          maxItems: 8
+          items: { type: string, maxLength: 64 }
+          description: 限定调度节点（缺省 = 全部在线节点按容量 + 地图亲和选点）
+        calib_version:
+          type: string
+          maxLength: 128
+          description: 标定版本（VIL 必填校验；与仿真端不一致时实例阻断 calibration_mismatch）
+        item_ids:
+          type: array
+          maxItems: 500
+          items: { type: string, maxLength: 128 }
+          description: 仅执行指定条目（缺省 = 全部条目）
+    SuiteRunPhase:
+      type: string
+      enum: [IDLE, PREPARING, RUNNING, PAUSED, DEGRADED, CLEANUP, ERROR, COMPLETED, FAILED]
+      description: 显式任务状态机（run 级 status 与 item 级 phase 共用；取值与 DDL CHECK 逐字一致）
+    SuiteRun:
+      type: object
+      required: [run_id, suite_id, status, mode, total_items, completed_items, failed_items, created_by, create_time]
+      properties:
+        run_id: { type: string, format: uuid }
+        suite_id: { type: string, format: uuid }
+        name: { type: string, nullable: true }
+        status: { $ref: "#/components/schemas/SuiteRunPhase" }
+        mode: { type: string, enum: [sil, vil] }
+        total_items: { type: integer, minimum: 0 }
+        completed_items: { type: integer, minimum: 0 }
+        failed_items: { type: integer, minimum: 0 }
+        config:
+          type: object
+          description: 配置快照（地图分组 / 并发度 / 选点策略 / 标定版本）
+        error_message: { type: string, nullable: true }
+        created_by: { type: string }
+        create_time: { type: string, format: date-time }
+        update_time: { type: string, format: date-time }
+    SuiteRunItem:
+      type: object
+      required: [run_id, item_id, case_key, ref_id, item_type, map_id, seed, phase, retry_count]
+      properties:
+        run_id: { type: string, format: uuid }
+        item_id: { type: string }
+        case_key: { type: string }
+        ref_id: { type: string }
+        item_type: { type: string, enum: [test_case, concrete_scenario] }
+        map_id: { type: string, description: 地图分组键（空串 = 未解析地图） }
+        seed: { type: integer, format: int64, description: hash(suite_id + case_key) 确定性派生 }
+        phase: { $ref: "#/components/schemas/SuiteRunPhase" }
+        node_id: { type: string, nullable: true }
+        instance_id: { type: string, nullable: true, description: HunterSim 仿真实例 ID }
+        lease_deadline: { type: string, format: date-time, nullable: true }
+        retry_count: { type: integer, minimum: 0, maximum: 10 }
+        grade: { type: string, nullable: true, enum: [S, A, B, C, D], description: 仿真端评估等级（NULL = 未产出） }
+        result:
+          type: object
+          description: eval 摘要 + 回放包/产物引用（replay_manifest / eval.json / events.jsonl 的 MinIO 指针）
+        error_message: { type: string, nullable: true }
+        create_time: { type: string, format: date-time }
+        update_time: { type: string, format: date-time }
+    SuiteRunDetail:
+      allOf:
+        - $ref: "#/components/schemas/SuiteRun"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: "#/components/schemas/SuiteRunItem" }
+    SuiteRunResponse:
+      allOf:
+        - $ref: "#/components/schemas/ApiResponse"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/SuiteRunDetail" }
+    SuiteRunListResponse:
+      allOf:
+        - $ref: "#/components/schemas/ApiResponse"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, total, page, page_size]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: "#/components/schemas/SuiteRun" }
+                total: { type: integer }
+                page: { type: integer }
+                page_size: { type: integer }

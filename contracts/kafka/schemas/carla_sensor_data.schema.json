@@ -35,6 +35,21 @@
       "minimum": 0,
       "description": "单 sim_id 内单调递增序号（幂等去重与丢包检测）"
     },
+    "sim_ts": {
+      "type": "number",
+      "minimum": 0,
+      "description": "消息绑定的 CARLA 仿真时间（秒；V1.29.0 统一时钟打标，评估器按 sim_ts 插值对齐而非到达顺序）"
+    },
+    "step_id": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "消息绑定的 CARLA 同步步进序号（V1.29.0）"
+    },
+    "run_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "用例运行 ID（V1.29.0 回放包关联；缺省 = 非套件运行的单实例）"
+    },
     "type": {
       "type": "string",
       "enum": ["sim_status", "sim_telemetry", "sim_event", "sim_metrics", "sensor_file", "artifact"],
@@ -65,6 +80,11 @@
               "collisions": {"type": "integer", "minimum": 0},
               "lane_invasions": {"type": "integer", "minimum": 0},
               "ego_state": {"type": "object"},
+              "phase": {
+                "type": "string",
+                "enum": ["IDLE", "PREPARING", "RUNNING", "PAUSED", "DEGRADED", "CLEANUP", "ERROR"],
+                "description": "显式任务状态机阶段（V1.29.0，与 status 互补：status 为平台生命周期，phase 为执行平面细粒度阶段）"
+              },
               "message": {"type": "string", "maxLength": 512},
               "updated_at": {"type": "number"}
             }
@@ -130,6 +150,18 @@
               "safety": {"type": "object"},
               "efficiency": {"type": "object"},
               "comfort": {"type": "object"},
+              "safety_rules": {
+                "type": "object",
+                "description": "安全性/规则类指标（V1.29.0）：min_ttc_s/min_thw_s/碰撞/近距侵入/车道与红绿灯违规；每项标注 truth_source"
+              },
+              "tracking_control": {
+                "type": "object",
+                "description": "跟踪与控制类指标（V1.29.0）：横/纵向跟踪误差、加减速平顺性、执行器饱和占比；truth_source=sim_ground_truth"
+              },
+              "vil_consistency": {
+                "type": "object",
+                "description": "虚实一致性类指标（V1.29.0，仅 VIL）：孪生体 vs 实车位姿/速度偏差、约束触发时机偏差；truth_source 区分仿真真值与实车定位"
+              },
               "task": {"type": "object"},
               "success_criteria_result": {"type": "object"},
               "grade": {"type": "string", "maxLength": 16},

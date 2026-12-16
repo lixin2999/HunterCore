@@ -2840,6 +2840,23 @@ x-hunter-simulation-flow:
       - "节点侧 CARLA 管理 API 是否与平台 direct 模式同源版本（子路径与请求体形状）需实机验证（实录显示 8090 可用）"
       - "服务令牌轮换与多节点共用令牌时的 owner 粒度（当前：一个 client_id = 一组节点的 owner）"
 
+  # ---------- V1.29.0：SIL/VIL 统一闭环（批量回归吞吐 + 确定性 + 租约回收） ----------
+  parallel_dispatch:
+    status: implemented
+    source: "SIL/VIL 三端统一闭环改进方案（测试集回归吞吐与时效）"
+    entrypoint: "POST /api/v1/scene/suites/{suite_id}/runs（createSuiteRun，202 + run_id；契约见 scene-engine.yaml）"
+    grouping: "按用例 map_id 分组；同地图用例优先复用已加载地图的节点/引擎端点（地图亲和，省一次 load_world）"
+    determinism: "逐用例 seed = hash(suite_id + case_key) 确定性派生（同用例同种子可复现）；仿真端每用例前重置随机种子与控制器内部状态、清理残留动态实体"
+    node_selection: "复用 node_dispatch.node_selection（容量 + 地图亲和）；仿真端内部 EnginePool 多端点并行（EXECUTION_ENGINE_ENDPOINTS / EXECUTION_MAX_WORKERS）"
+    busy_policy: "节点/引擎 busy 不再失败：item 置 PREPARING + 指数退避重排队（retry_count 上限 10）；替代粗粒度 is busy 阻塞等待"
+    state_machine: "run 级 status 与 item 级 phase 共用 SuiteRunPhase（IDLE/PREPARING/RUNNING/PAUSED/DEGRADED/CLEANUP/ERROR/COMPLETED/FAILED，见 enums.md §12）"
+    result_reference: "item.result 引用仿真端 eval.json / 自包含回放包（replay_manifest.json + clock_log.jsonl + events.jsonl + 配置快照 + 外参版本）的 MinIO 指针"
+  lease_heartbeat:
+    status: implemented
+    item_lease: "suite_run_items.lease_deadline = 下发时刻 + 用例 timeout + 宽限；调度器周期巡检，超时未终态 → 强制 stop + CLEANUP 幂等回收 → 重排队或 FAILED"
+    engine_lease: "仿真端 EnginePool 租约心跳续租（运行中周期 renew）；僵尸租约（心跳 TTL 超时）由 watchdog 回收并幂等清理，不依赖人工处置"
+    idempotent_cleanup: "失败/超时/取消统一走同一幂等清理路径（释放租约 + 清理动态实体 + 重置控制器状态），重复调用安全，避免脏状态污染下一条用例"
+
 # =====================================================================
 # V1.24.2 仿真端一键开通编排（对齐 vehicle-service.yaml x-hunter-provisioning）
 # =====================================================================

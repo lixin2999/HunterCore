@@ -63,6 +63,11 @@ class SimRuntimeBackend(Protocol):
         replay_config: dict[str, Any] | None = None,
         kafka: dict[str, Any] | None = None,
         quality: str | None = None,
+        run_id: str | None = None,
+        seed: int | None = None,
+        calib_version: str | None = None,
+        case_key: str | None = None,
+        prefer_node_id: str | None = None,
     ) -> SimInstance: ...
 
     async def find_active_instance(self, scene_id: str) -> SimInstance | None: ...
@@ -174,11 +179,20 @@ class SimNodeBackend:
         replay_config: dict[str, Any] | None = None,
         kafka: dict[str, Any] | None = None,
         quality: str | None = None,
+        run_id: str | None = None,
+        seed: int | None = None,
+        calib_version: str | None = None,
+        case_key: str | None = None,
+        prefer_node_id: str | None = None,
     ) -> SimInstance:
-        """选定在线节点 → 按当前地址委派创建 → 成功后登记实例归属。"""
+        """选定在线节点 → 按当前地址委派创建 → 成功后登记实例归属。
+
+        V1.29.0：``prefer_node_id`` 显式指定节点（suite runs 地图亲和：同地图用例
+        优先复用已加载地图的节点）；指定节点不在线 → 5001，由调度方重排队。
+        """
         now = now_epoch()
         map_id = _map_id_of(scene_config)
-        node = await self._store.select_node(now=now, map_id=map_id)
+        node = await self._store.select_node(now=now, map_id=map_id, prefer=prefer_node_id)
         if node is None:
             raise ServiceUnavailableError(
                 "无可用仿真节点",
@@ -210,6 +224,10 @@ class SimNodeBackend:
                 replay_config=replay_config,
                 kafka=kafka,
                 quality=quality,
+                run_id=run_id,
+                seed=seed,
+                calib_version=calib_version,
+                case_key=case_key,
             )
         except Exception as exc:
             # sim_id 不一致等「实例已在节点上创建」的失败：先登记归属，

@@ -61,6 +61,8 @@ def build_vil_state(
     """telemetry_clean → carla_vil_state（只做字段映射，不改变坐标语义）。
 
     坐标保持车端 odom 原始值；map/odom 标定由 CARLA vil-mapper 按会话 calibration 转换。
+    V1.29.0：透传 telemetry 可选 ``safety`` 段（safety_guard 状态回灌，供仿真端
+    孪生体显示/虚实一致性评估）与会话标定 ``calib_version``（三端阻断校验依据）。
     """
     localization = telemetry.get("localization") or {}
     chassis = telemetry.get("chassis") or {}
@@ -139,6 +141,8 @@ def build_vil_state(
             key: calibration[key]
             for key in (
                 "calibration_id",
+                # V1.29.0：标定版本标识（仿真端启动前一致性校验，不匹配阻断执行）
+                "calib_version",
                 "map_x",
                 "map_y",
                 "map_heading",
@@ -148,6 +152,20 @@ def build_vil_state(
             )
             if key in calibration
         }
+    # V1.29.0：telemetry 可选 safety 段透传（字段口径与 carla_vil_state.safety 一致，
+    # 白名单 + 类型归一，多余键不穿透；缺失 = 旧版车端未上报，整段省略）
+    safety = telemetry.get("safety")
+    if isinstance(safety, dict) and safety:
+        safety_out: dict[str, Any] = {}
+        if isinstance(safety.get("state"), str):
+            safety_out["state"] = safety["state"][:32]
+        for key in ("virtual_constraint_active", "estop", "intervention"):
+            if isinstance(safety.get(key), bool):
+                safety_out[key] = safety[key]
+        if isinstance(safety.get("source_timestamp"), (int, float)):
+            safety_out["source_timestamp"] = float(safety["source_timestamp"])
+        if safety_out:
+            payload["safety"] = safety_out
     payload["source_timestamp"] = float(telemetry["timestamp"])
     payload["forwarded_at"] = float(forwarded_at if forwarded_at is not None else time.time())
     return payload

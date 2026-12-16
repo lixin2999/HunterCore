@@ -211,12 +211,22 @@ class CarlaManagementClient:
         replay_config: dict[str, Any] | None = None,
         kafka: dict[str, Any] | None = None,
         quality: str | None = None,
+        run_id: str | None = None,
+        seed: int | None = None,
+        calib_version: str | None = None,
+        case_key: str | None = None,
+        prefer_node_id: str | None = None,
     ) -> SimInstance:
         """② 调用 Carla 管理 API 创建仿真实例（返回 sim_instance_id 与初始状态）。
 
         创建请求携带平台生成的 ``sim_id`` 与动态 Topic 名，保证 CARLA 回传 Topic 与会话一致；
         ``kafka`` 段只传 Topic 名，凭据由 CARLA 运行环境注入（禁止经平台传递）。
+
+        V1.29.0：``run_id/seed/calib_version/case_key`` 为 suite runs 批量执行契约字段
+        （HunterSim V3.11.0 CreateInstanceRequest 同名字段，存量请求缺省兼容）；
+        ``prefer_node_id`` 仅 node 模式有意义（直连单端点，本实现忽略）。
         """
+        del prefer_node_id  # direct 模式无节点概念；协议签名与 SimNodeBackend 对齐
         body: dict[str, Any] = {
             "scene_id": scene_id,
             "scene_name": scene_name,
@@ -230,6 +240,10 @@ class CarlaManagementClient:
             "replay_config": replay_config,
             "kafka": kafka,
             "quality": quality,
+            "run_id": run_id,
+            "seed": seed,
+            "calib_version": calib_version,
+            "case_key": case_key,
         }
         body.update({key: value for key, value in optional.items() if value is not None})
         # 创建实例非幂等：超时重试可能产生第二个实例，禁止自动重试（V1.23.4）。

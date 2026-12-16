@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://hunter-core.local/contracts/kafka/schemas/telemetry.schema.json",
   "title": "HunterCore 遥测消息 hunter.{vehicle_id}.telemetry",
-  "description": "车辆遥测（10-50Hz）。生产者：车端（HUNTER SE / AGX Orin）；消费者：data-collector → telemetry_raw / data_collector.vehicle_telemetry。字段名/类型/嵌套结构不可更改（来源：设计文档 5.3 节）。additionalProperties=false：新增字段必须先更新契约。",
+  "description": "车辆遥测（10-50Hz）。生产者：车端（HUNTER SE / AGX Orin）；消费者：data-collector → telemetry_raw / data_collector.vehicle_telemetry。字段名/类型/嵌套结构不可更改（来源：设计文档 5.3 节）。additionalProperties=false：新增字段必须先更新契约。V1.29.0 新增可选 safety 段（safety_guard 状态回灌，供 vil-forwarder 透传至 carla_vil_state）；缺失 = 旧版车端未上报。",
   "type": "object",
   "additionalProperties": false,
   "required": ["vehicle_id", "timestamp", "seq", "chassis", "localization", "perception", "planning", "control", "system"],
@@ -108,6 +108,22 @@
         "network_rssi": {"type": "integer", "maximum": 0, "description": "无线信号强度 dBm（负值，如 -65）"},
         "network_latency_ms": {"type": "number", "minimum": 0, "description": "车-云网络往返延迟 ms"}
       }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "可选（V1.29.0）：实车 safety_guard 状态回灌，供 vil-forwarder 透传至 carla_vil_state.safety（字段口径与其完全一致）；缺失 = 旧版车端未上报",
+      "properties": {
+        "state": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "/safety/state 当前值（OK/SLOWDOWN/COLLISION_STOP/SCAN_TIMEOUT/CMD_TIMEOUT/ESTOP_PASS/TEST_ABORTED/MAP_EDGE_SLOWDOWN/MAP_EDGE_STOP/VIRTUAL_SLOWDOWN/VIRTUAL_STOP）"
+        },
+        "virtual_constraint_active": {"type": "boolean", "description": "虚拟约束是否正在参与仲裁"},
+        "estop": {"type": "boolean", "description": "急停是否激活"},
+        "intervention": {"type": "boolean", "description": "safety_guard 是否正在干预上游指令（限速/刹停）"},
+        "source_timestamp": {"type": "number", "description": "状态采集时间（Unix epoch 秒）"}
+      }
     }
   },
   "examples": [
@@ -141,7 +157,8 @@
       "system": {
         "cpu_usage": 45.2, "gpu_usage": 62.8, "memory_usage_mb": 18500,
         "gpu_temp": 68.5, "cpu_temp": 65.2, "network_rssi": -65, "network_latency_ms": 45
-      }
+      },
+      "safety": {"state": "OK", "virtual_constraint_active": false, "estop": false, "intervention": false, "source_timestamp": 1724035200.1}
     }
   ]
 }

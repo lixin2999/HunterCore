@@ -1,0 +1,151 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_vil_constraint.schema.json",
+  "title": "HunterCore VIL 下行虚拟约束 carla.{sim_id}.vil_constraint",
+  "description": "VIL 安全下行（V1.29.0）：HunterSim vil-mapper 按 sim_id 隔离发布虚拟约束（10Hz latest-wins），HunterEdge vil_guard_agent 消费后转 /safety/virtual_constraint，由 safety_guard 统一仲裁。只产生「约束」（虚拟限速上限 / 虚拟危险区提示），严禁产生控制指令；消息携带 sim_ts/step_id/calib_version/ttl_ms，车端超时未收到新约束即失效（fail-open）。消息 key = sim_id。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "sim_id",
+    "vehicle_id",
+    "seq",
+    "sim_ts",
+    "step_id",
+    "constraint_type",
+    "level",
+    "issued_at",
+    "ttl_ms"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0",
+      "description": "契约版本；不兼容变更升主版本"
+    },
+    "sim_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "description": "仿真会话 ID，必须等于 Topic 中的 {sim_id} 与 Kafka key"
+    },
+    "vehicle_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "description": "目标实车 ID（车端按 vehicle_id 过滤，非本车约束丢弃）"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "单 sim_id 内单调递增序号（latest-wins 去重）"
+    },
+    "sim_ts": {
+      "type": "number",
+      "minimum": 0,
+      "description": "约束生成时刻的 CARLA 仿真时间（秒，单一时钟源）"
+    },
+    "step_id": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "约束生成时刻的 CARLA 同步步进序号"
+    },
+    "calib_version": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "生成本约束所用标定版本（与 vil_state.calibration.calib_version 同源；空串 = 未启用版本校验）"
+    },
+    "run_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "用例运行 ID（回放包关联；可选）"
+    },
+    "constraint_type": {
+      "type": "string",
+      "enum": ["speed_limit", "danger_zone"],
+      "description": "约束类型：speed_limit = 虚拟限速上限；danger_zone = 虚拟危险区（按距离映射减速/停车）"
+    },
+    "speed_limit_ms": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 30,
+      "description": "虚拟限速上限 m/s（constraint_type=speed_limit 必填；safety_guard 与既有 max_linear_vel 取 min）"
+    },
+    "zone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "radius_m"],
+      "description": "虚拟危险区（constraint_type=danger_zone 必填；CARLA 世界坐标，车端按会话标定换算到 odom）",
+      "properties": {
+        "x": {"type": "number", "description": "危险区中心 X / m（CARLA 世界系）"},
+        "y": {"type": "number", "description": "危险区中心 Y / m（CARLA 世界系）"},
+        "radius_m": {"type": "number", "minimum": 0, "description": "危险区半径 / m"},
+        "frame": {
+          "type": "string",
+          "enum": ["carla"],
+          "description": "坐标帧固定 carla（左手系原始值，车端负责换算）"
+        }
+      }
+    },
+    "level": {
+      "type": "string",
+      "enum": ["info", "warn", "stop"],
+      "description": "安全等级：info = 仅提示；warn = 建议减速；stop = 建议停车（最终由 safety_guard 仲裁，不直接触发执行器急动）"
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "约束来源说明（如 sudden_cross 触发 / TTC 越限），供排障与回放"
+    },
+    "issued_at": {
+      "type": "number",
+      "description": "仿真端发出时间，Unix epoch 秒（含毫秒小数）"
+    },
+    "ttl_ms": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 10000,
+      "description": "约束有效期毫秒；车端超过 ttl 未收到同 seq 或更新 seq 的约束即失效（fail-open）"
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"constraint_type": {"const": "speed_limit"}}, "required": ["constraint_type"]},
+      "then": {"required": ["speed_limit_ms"]}
+    },
+    {
+      "if": {"properties": {"constraint_type": {"const": "danger_zone"}}, "required": ["constraint_type"]},
+      "then": {"required": ["zone"]}
+    }
+  ],
+  "examples": [
+    {
+      "schema_version": "1.0.0",
+      "sim_id": "sim-20261023-0001",
+      "vehicle_id": "HUNTER-001",
+      "seq": 42,
+      "sim_ts": 15.52,
+      "step_id": 776,
+      "calib_version": "cal-20261023-0001",
+      "run_id": "run-20261023-0001",
+      "constraint_type": "speed_limit",
+      "speed_limit_ms": 0.3,
+      "level": "warn",
+      "reason": "sudden_cross pedestrian TTC < 3.0s",
+      "issued_at": 1724035200.123,
+      "ttl_ms": 1000
+    },
+    {
+      "schema_version": "1.0.0",
+      "sim_id": "sim-20261023-0001",
+      "vehicle_id": "HUNTER-001",
+      "seq": 43,
+      "sim_ts": 15.62,
+      "step_id": 781,
+      "calib_version": "cal-20261023-0001",
+      "constraint_type": "danger_zone",
+      "zone": {"x": 125.3, "y": 67.9, "radius_m": 3.0, "frame": "carla"},
+      "level": "stop",
+      "reason": "virtual conflict zone ahead",
+      "issued_at": 1724035200.223,
+      "ttl_ms": 1000
+    }
+  ]
+}

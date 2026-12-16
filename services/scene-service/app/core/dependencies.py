@@ -22,6 +22,7 @@ from app.services.export import SceneExportService
 from app.services.scenes import SceneService
 from app.services.sim_nodes import SimNodeService
 from app.services.simulation import SceneSimulationService
+from app.services.suite_runner import SuiteRunnerService
 from app.services.templates import SceneTemplateService
 
 
@@ -160,12 +161,18 @@ def get_sim_node_service(request: Request) -> SimNodeService:
     return request.app.state.sim_node_service  # type: ignore[no-any-return]
 
 
+def get_suite_runner_service(request: Request) -> SuiteRunnerService:
+    """测试集批量执行服务（V1.29.0：suite runs 并发调度 + 租约回收）。"""
+    return request.app.state.suite_runner_service  # type: ignore[no-any-return]
+
+
 __all__ = [
     "get_engine_service",
     "get_export_service",
     "get_scene_service",
     "get_sim_node_service",
     "get_simulation_service",
+    "get_suite_runner_service",
     "get_template_service",
     "require_execute_permission",
     "require_node_permission",

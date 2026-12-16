@@ -181,6 +181,10 @@ EXPECTED_INGEST_TOPICS: dict[str, tuple[int, int]] = {
 EXPECTED_CARLA_TOPICS: dict[str, tuple[int, int]] = {
     "carla.{sim_id}.vil_state": (3, 86_400_000),
     "carla.{sim_id}.sensor_data": (3, 604_800_000),
+    # V1.29.0：SIL/VIL 统一闭环（VIL 下行安全约束 + 真 SIL 边缘链路）
+    "carla.{sim_id}.vil_constraint": (3, 86_400_000),
+    "carla.{sim_id}.edge_sensor": (3, 86_400_000),
+    "carla.{sim_id}.edge_control": (3, 86_400_000),
 }
 
 #: 仿真端节点级独立回传 Topic（topics.yaml#simulation_node_topics；V1.24.2）
@@ -293,6 +297,9 @@ EXPECTED_SCHEMAS_FILES = (
     "algorithm_metrics.schema.json",
     "carla_vil_state.schema.json",
     "carla_sensor_data.schema.json",
+    "carla_vil_constraint.schema.json",
+    "carla_edge_sensor.schema.json",
+    "carla_edge_control.schema.json",
 )
 
 CREATE_TABLE_RE = re.compile(

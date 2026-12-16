@@ -168,3 +168,19 @@ GB/T 47025—2026 覆盖面；六大分类 basic / interactive / environment / c
 > 同表内引用约束：`scenario_suites.status=locked` 时 `lock_hash` / `locked_at` / `locked_by` 必须非空；
 > `suite_items.ref_id` 为多态引用（用例 `case_key` 或具体场景 UUID），无物理外键，由服务层校验。
 
+## 12. 测试集批量执行词表 `scene_engine`（V1.29.0，服务私有 schema）
+
+单一事实来源：`contracts/database/ddl/09_suite_runs.sql` 的 CHECK 约束，与
+`services/scene-service/app/models/scene_engine.py` 的 `StrEnum` **逐字一致**（TEXT + CHECK）。
+
+| 枚举 | 取值 | 所在列 |
+|------|------|--------|
+| `SuiteRunPhase` | `IDLE` / `PREPARING` / `RUNNING` / `PAUSED` / `DEGRADED` / `CLEANUP` / `ERROR` / `COMPLETED` / `FAILED` | `suite_runs.status` / `suite_run_items.phase` |
+| `SuiteRunMode` | `sil` / `vil` | `suite_runs.mode` |
+
+> 状态机语义（替代粗粒度 is busy 阻塞）：`IDLE → PREPARING`（选点/排队，busy 指数退避重排队）
+> `→ RUNNING`（租约心跳续租）`→ COMPLETED/FAILED`；`PAUSED/DEGRADED` 为运行中降级态；
+> 租约 deadline 超时或失败/超时收尾走 `CLEANUP`（幂等清理）；不可恢复错误走 `ERROR`。
+> `suite_run_items.seed` = hash(suite_id + case_key) 确定性派生（同用例同种子，可复现）；
+> `grade` 取值 `S/A/B/C/D`（与仿真端评估等级一致，NULL = 未产出）。
+

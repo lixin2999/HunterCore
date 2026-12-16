@@ -29,6 +29,7 @@ from app.models.scene_engine import (
     RarityZone,
     RiskLevel,
     SuiteItemType,
+    SuiteRunPhase,
     SuiteStatus,
     TestCaseStatus,
 )
@@ -50,6 +51,7 @@ ENUM_SCHEMAS = {
     "TestCaseStatus": TestCaseStatus,
     "SuiteStatus": SuiteStatus,
     "SuiteItemType": SuiteItemType,
+    "SuiteRunPhase": SuiteRunPhase,
 }
 
 
@@ -133,6 +135,7 @@ def test_endpoint_groups_match_operation_ids(contract: dict) -> None:
         "concrete",
         "oracle",
         "suite",
+        "suite_run",
         "coverage",
     }
 

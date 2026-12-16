@@ -190,7 +190,7 @@ tasks = await OtaTaskRepository(session).find_all(
 ⚠ 未列入白名单的 schema（如车辆主数据写入、其他服务业务表）必须通过 REST API 访问
 （例：车辆信息 `/api/v1/vehicle/**`），不得直接使用其 Repository。
 
-**服务私有 schema 的仓储归属**：`scene_engine`（7 表，V1.23.0）与 `ingest_platform` 一样，
+**服务私有 schema 的仓储归属**：`scene_engine`（9 表，V1.23.0 引入 7 表 + V1.29.0 批量执行 2 表）与 `ingest_platform` 一样，
 ORM 模型与 Repository 均写在服务内（`services/scene-service/app/{models,repositories}/`），
 **不入**共享包 `hunter_common.database.models.ALL_MODELS` 与 `REPOSITORY_BY_MODEL`，
 因此不占用本节白名单（由 `verify_data_layer.py` 的 `SERVICE_PRIVATE_SCHEMAS` 豁免）；

@@ -157,6 +157,31 @@ class SuiteItemType(StrEnum):
     CONCRETE_SCENARIO = "concrete_scenario"
 
 
+class SuiteRunPhase(StrEnum):
+    """批量执行显式任务状态机（V1.29.0，run 级 status 与 item 级 phase 共用）。
+
+    取值与 09_suite_runs.sql 的 CHECK 逐字一致；替代粗粒度 is busy 阻塞：
+    busy 重排队走 PREPARING + 指数退避，租约超时走 CLEANUP 幂等回收。
+    """
+
+    IDLE = "IDLE"
+    PREPARING = "PREPARING"
+    RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
+    DEGRADED = "DEGRADED"
+    CLEANUP = "CLEANUP"
+    ERROR = "ERROR"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class SuiteRunMode(StrEnum):
+    """批量执行模式（SIL 默认；VIL 需实车会话与下行安全约束开关）。"""
+
+    SIL = "sil"
+    VIL = "vil"
+
+
 # =====================================================================
 # 1. 逻辑场景
 # =====================================================================
@@ -530,6 +555,110 @@ class AuditLog(Base):
     )
 
 
+# =====================================================================
+# 9. 测试集批量执行账本（V1.29.0，对应 09_suite_runs.sql）
+# =====================================================================
+
+
+class SuiteRun(Base):
+    """批量执行主表（run 级状态机 + 配置快照；按地图分组并发调度）。"""
+
+    __tablename__ = "suite_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('IDLE', 'PREPARING', 'RUNNING', 'PAUSED', 'DEGRADED', "
+            "'CLEANUP', 'ERROR', 'COMPLETED', 'FAILED')",
+            name="ck_suite_runs_status",
+        ),
+        CheckConstraint("mode IN ('sil', 'vil')", name="ck_suite_runs_mode"),
+        CheckConstraint(
+            "total_items >= 0 AND completed_items >= 0 AND failed_items >= 0 "
+            "AND completed_items + failed_items <= total_items",
+            name="ck_suite_runs_counters",
+        ),
+        Index("idx_suite_runs_suite", "suite_id", text("create_time DESC")),
+        Index("idx_suite_runs_status", "status", text("create_time DESC")),
+        {"schema": SCENE_ENGINE_SCHEMA},
+    )
+
+    run_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    suite_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[SuiteRunPhase] = mapped_column(
+        StrEnumType(SuiteRunPhase), nullable=False, server_default=text("'IDLE'")
+    )
+    mode: Mapped[SuiteRunMode] = mapped_column(
+        StrEnumType(SuiteRunMode), nullable=False, server_default=text("'sil'")
+    )
+    total_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    completed_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    failed_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(Text, nullable=False)
+    create_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    update_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class SuiteRunItem(Base):
+    """逐用例执行明细（item 级状态机 + 确定性种子 + 节点租约 deadline）。"""
+
+    __tablename__ = "suite_run_items"
+    __table_args__ = (
+        PrimaryKeyConstraint("run_id", "item_id", name="pk_suite_run_items"),
+        CheckConstraint(
+            "phase IN ('IDLE', 'PREPARING', 'RUNNING', 'PAUSED', 'DEGRADED', "
+            "'CLEANUP', 'ERROR', 'COMPLETED', 'FAILED')",
+            name="ck_suite_run_items_phase",
+        ),
+        CheckConstraint(
+            "item_type IN ('test_case', 'concrete_scenario')", name="ck_suite_run_items_type"
+        ),
+        CheckConstraint("retry_count >= 0 AND retry_count <= 10", name="ck_suite_run_items_retry"),
+        CheckConstraint(
+            "grade IS NULL OR grade IN ('S', 'A', 'B', 'C', 'D')", name="ck_suite_run_items_grade"
+        ),
+        Index("idx_suite_run_items_phase", "run_id", "phase"),
+        Index("idx_suite_run_items_node", "node_id"),
+        Index("idx_suite_run_items_instance", "instance_id"),
+        {"schema": SCENE_ENGINE_SCHEMA},
+    )
+
+    run_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    item_id: Mapped[str] = mapped_column(Text, nullable=False)
+    case_key: Mapped[str] = mapped_column(Text, nullable=False)
+    ref_id: Mapped[str] = mapped_column(Text, nullable=False)
+    item_type: Mapped[SuiteItemType] = mapped_column(StrEnumType(SuiteItemType), nullable=False)
+    map_id: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    seed: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    phase: Mapped[SuiteRunPhase] = mapped_column(
+        StrEnumType(SuiteRunPhase), nullable=False, server_default=text("'IDLE'")
+    )
+    node_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    instance_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lease_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    grade: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    create_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    update_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
 #: 本 schema 全部模型（DDL 契约测试用）
 SCENE_ENGINE_MODELS: tuple[type[Base], ...] = (
     LogicalScenario,
@@ -540,6 +669,8 @@ SCENE_ENGINE_MODELS: tuple[type[Base], ...] = (
     BaselineLock,
     GenerationTask,
     AuditLog,
+    SuiteRun,
+    SuiteRunItem,
 )
 
 __all__ = [
@@ -561,6 +692,10 @@ __all__ = [
     "ScenarioSuite",
     "SuiteItem",
     "SuiteItemType",
+    "SuiteRun",
+    "SuiteRunItem",
+    "SuiteRunMode",
+    "SuiteRunPhase",
     "SuiteStatus",
     "TestCase",
     "TestCaseStatus",

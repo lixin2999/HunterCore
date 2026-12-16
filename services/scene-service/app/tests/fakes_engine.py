@@ -27,6 +27,9 @@ from app.models.scene_engine import (
     LogicalScenario,
     ScenarioSuite,
     SuiteItem,
+    SuiteRun,
+    SuiteRunItem,
+    SuiteRunPhase,
     SuiteStatus,
     TestCase,
 )
@@ -509,11 +512,88 @@ class InMemoryAuditLogRepository:
         return entry_hash
 
 
+class InMemorySuiteRunRepository:
+    """suite_runs / suite_run_items 内存替身（V1.29.0，与真实仓储同方法签名）。"""
+
+    def __init__(self) -> None:
+        self.runs: dict[UUID, SuiteRun] = {}
+        self.items: dict[tuple[UUID, str], SuiteRunItem] = {}
+
+    async def create_with_items(
+        self, run_values: dict[str, Any], items: Sequence[Mapping[str, Any]]
+    ) -> SuiteRun:
+        values = dict(run_values)
+        values.setdefault("run_id", uuid4())
+        values.setdefault("status", SuiteRunPhase.IDLE)
+        values.setdefault("total_items", len(items))
+        values.setdefault("completed_items", 0)
+        values.setdefault("failed_items", 0)
+        values.setdefault("config", {})
+        values.setdefault("create_time", _now())
+        values.setdefault("update_time", _now())
+        run = SuiteRun(**values)
+        self.runs[run.run_id] = run
+        for item in items:
+            payload = dict(item)
+            payload.setdefault("phase", SuiteRunPhase.IDLE)
+            payload.setdefault("map_id", "")
+            payload.setdefault("retry_count", 0)
+            payload.setdefault("result", {})
+            payload.setdefault("create_time", _now())
+            payload.setdefault("update_time", _now())
+            row = SuiteRunItem(run_id=run.run_id, **payload)
+            self.items[(run.run_id, row.item_id)] = row
+        return run
+
+    async def get(self, run_id: UUID) -> SuiteRun | None:
+        return self.runs.get(run_id)
+
+    async def list_page(
+        self, suite_id: UUID, *, page: int, page_size: int
+    ) -> tuple[list[SuiteRun], int]:
+        rows = sorted(
+            (row for row in self.runs.values() if row.suite_id == suite_id),
+            key=lambda row: row.create_time,
+            reverse=True,
+        )
+        start = (page - 1) * page_size
+        return rows[start : start + page_size], len(rows)
+
+    async def list_items(self, run_id: UUID) -> list[SuiteRunItem]:
+        return sorted(
+            (row for (rid, _), row in self.items.items() if rid == run_id),
+            key=lambda row: row.item_id,
+        )
+
+    async def update_run(self, run_id: UUID, **values: Any) -> SuiteRun | None:
+        row = self.runs.get(run_id)
+        if row is None:
+            return None
+        for key, value in values.items():
+            setattr(row, key, value)
+        row.update_time = _now()
+        return row
+
+    async def update_item(self, run_id: UUID, item_id: str, **values: Any) -> SuiteRunItem | None:
+        row = self.items.get((run_id, item_id))
+        if row is None:
+            return None
+        for key, value in values.items():
+            setattr(row, key, value)
+        row.update_time = _now()
+        return row
+
+    async def list_active_runs(self) -> list[SuiteRun]:
+        terminal = {SuiteRunPhase.COMPLETED, SuiteRunPhase.FAILED, SuiteRunPhase.ERROR}
+        return [row for row in self.runs.values() if row.status not in terminal]
+
+
 __all__ = [
     "InMemoryAuditLogRepository",
     "InMemoryConcreteScenarioRepository",
     "InMemoryGenerationTaskRepository",
     "InMemoryLogicalScenarioRepository",
     "InMemorySuiteRepository",
+    "InMemorySuiteRunRepository",
     "InMemoryTestCaseRepository",
 ]

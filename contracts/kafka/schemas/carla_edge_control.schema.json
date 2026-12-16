@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_edge_control.schema.json",
+  "title": "HunterCore 真 SIL 控制回传 carla.{sim_id}.edge_control",
+  "description": "真 SIL 控制面（V3.9.0 引入，V1.29.0 登记契约并绑定仿真时钟）：HunterEdge sil_bridge_agent 将算法栈 /cmd_vel 回传 HunterSim EdgeLinkRuntime。{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；sim_ts/step_id 取自最近一帧 edge_sensor 的仿真时钟（V1.29.0），仿真端按 seq latest-wins 消费并叠加 sim-time 滞后看门狗。消息 key = sim_id。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["linear_x", "angular_z", "seq", "wall_ts_ns"],
+  "properties": {
+    "linear_x": {
+      "type": "number",
+      "description": "纵向速度指令 m/s（ROS REP-103 右手系；仿真端按反射约定换算 CARLA 左手系）"
+    },
+    "angular_z": {
+      "type": "number",
+      "description": "横摆角速度指令 rad/s（右手系；伪向量反射规则见 sil_bridge codec）"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "控制帧序号（单调递增；仿真端 latest-wins 去重）"
+    },
+    "wall_ts_ns": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "车端发出时刻墙钟纳秒（看门狗墙钟判据）"
+    },
+    "sim_ts": {
+      "type": "number",
+      "minimum": 0,
+      "description": "控制帧绑定的 CARLA 仿真时间（秒；V1.29.0，缺省 = 旧版车端未升级，仿真端仅按墙钟判据）"
+    },
+    "step_id": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "控制帧绑定的 CARLA 同步步进序号（V1.29.0）"
+    }
+  },
+  "examples": [
+    {
+      "linear_x": 0.45,
+      "angular_z": 0.02,
+      "seq": 12580,
+      "wall_ts_ns": 1724035200123000000,
+      "sim_ts": 15.52,
+      "step_id": 776
+    }
+  ]
+}

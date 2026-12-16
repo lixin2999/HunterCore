@@ -1,4 +1,4 @@
-"""scene_engine DDL ↔ ORM 契约校验（07_scene_engine.sql 为单一事实来源）。
+"""scene_engine DDL ↔ ORM 契约校验（07_scene_engine.sql + 09_suite_runs.sql 为单一事实来源）。
 
 边界：scene_engine 是 scene-service 服务私有 schema，ORM 归属服务侧，
 不参与 ``hunter_common`` 的共享表清单；此文件逐表/逐列/逐枚举钉住契约。
@@ -22,12 +22,15 @@ from app.models.scene_engine import (
     RarityZone,
     RiskLevel,
     SuiteItemType,
+    SuiteRunMode,
+    SuiteRunPhase,
     SuiteStatus,
 )
 from app.models.scene_engine import TestCaseStatus as TestCaseStatusEnum
 
-DDL_PATH = (
-    Path(__file__).resolve().parents[4] / "contracts" / "database" / "ddl" / "07_scene_engine.sql"
+DDL_PATHS = (
+    Path(__file__).resolve().parents[4] / "contracts" / "database" / "ddl" / "07_scene_engine.sql",
+    Path(__file__).resolve().parents[4] / "contracts" / "database" / "ddl" / "09_suite_runs.sql",
 )
 
 CREATE_TABLE_RE = re.compile(
@@ -58,12 +61,19 @@ ENUM_CHECK_MAP: dict[tuple[str, str], type] = {
     ("generation_tasks", "strategy"): GenerationStrategy,
     ("generation_tasks", "profile"): GenerationProfile,
     ("generation_tasks", "status"): GenerationTaskStatus,
+    ("suite_runs", "status"): SuiteRunPhase,
+    ("suite_runs", "mode"): SuiteRunMode,
+    ("suite_run_items", "phase"): SuiteRunPhase,
+    ("suite_run_items", "item_type"): SuiteItemType,
 }
 
 
 def _ddl_text() -> str:
-    assert DDL_PATH.is_file(), f"缺失 DDL 契约文件: {DDL_PATH}"
-    return DDL_PATH.read_text(encoding="utf-8")
+    parts: list[str] = []
+    for path in DDL_PATHS:
+        assert path.is_file(), f"缺失 DDL 契约文件: {path}"
+        parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
 
 
 def _strip_constraint_blocks(body: str) -> list[str]:

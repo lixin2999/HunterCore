@@ -257,6 +257,18 @@ main() {
     log_warn "未找到 ${sim_nodes_ddl}：跳过 sim_node_registry DDL（仿真端一键开通将因缺表/缺列返回 5000）"
   fi
 
+  # ---------- 3e) suite_runs（V1.29.0，scene-service 测试集批量执行账本） ----------
+  #   单一事实来源：contracts/database/ddl/09_suite_runs.sql（scene_engine 私有 schema 内
+  #   suite_runs / suite_run_items 两表 + 索引 + 触发器，全幂等）。
+  #   ⚠ 不计入上方 schema/表校验（服务私有表，与 06/07/08 同策略）。
+  suite_runs_ddl="${APP_DIR}/contracts/database/ddl/09_suite_runs.sql"
+  if [ -f "$suite_runs_ddl" ]; then
+    log_info "应用 suite_runs 结构：09_suite_runs.sql（scene_engine 私有表，幂等）"
+    apply_sql "$C_POSTGRES" "$POSTGRES_USER" "$POSTGRES_DB" "$suite_runs_ddl" || return 1
+  else
+    log_warn "未找到 ${suite_runs_ddl}：跳过 suite_runs DDL（测试集批量执行接口将因缺表返回 5000）"
+  fi
+
   # ---------- 4) 初始数据（admin/角色/权限/验证车辆；幂等） ----------
   if [ -n "$ADMIN_PASSWORD_HASH" ]; then
     hash="$ADMIN_PASSWORD_HASH"

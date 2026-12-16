@@ -180,6 +180,31 @@ groups:
     idempotency_key: "(sim_id, seq)"
     notes: "CARLA 侧 vil-mapper 消费 VIL 实车状态；单会话单消费者，latest-wins"
 
+  # ---- V1.29.0：SIL/VIL 统一闭环（真 SIL 边缘链路 + VIL 下行安全约束） ----
+  - group_id: hunter-sil-bridge
+    service: vehicle (HunterEdge sil_bridge_agent)
+    subscribes: ["carla.*.edge_sensor"]
+    subscribe_mode: regex_pattern
+    produces: ["carla.{sim_id}.edge_control"]
+    idempotency_key: "(sim_id, stream, seq)"
+    notes: "真 SIL 传感器馈送消费：按会话 boot/stop 绑定 sim_id，注入真实 ROS 2 输入话题；控制经 /cmd_vel 回传 edge_control（携带 sim_ts/step_id）。仅 SIL 联调启用，实车严禁；组名与实现侧 consumer_group 默认值逐项比对"
+
+  - group_id: carla-edge-control
+    service: carla-manager (HunterSim EdgeLinkRuntime)
+    subscribes: ["carla.*.edge_control"]
+    subscribe_mode: regex_pattern
+    produces: ["carla.{sim_id}.edge_sensor"]
+    idempotency_key: "(sim_id, seq)"
+    notes: "真 SIL 控制回传消费：固定已授权组名（V3.10.5），seq latest-wins 去重；首帧超时/看门狗超时 → 仿真自车刹停并上报 PAUSED；V1.29.0 叠加 sim-time 滞后判据"
+
+  - group_id: carla-vil-guard
+    service: vehicle (HunterEdge vil_guard_agent)
+    subscribes: ["carla.*.vil_constraint"]
+    subscribe_mode: regex_pattern
+    produces: []
+    idempotency_key: "(sim_id, vehicle_id, seq)"
+    notes: "VIL 下行虚拟约束消费：按 vehicle_id + 会话绑定过滤，latest-wins；转 /safety/virtual_constraint（std_msgs/String JSON）由 safety_guard 统一仲裁；ttl 超时/断流 → 发布空约束（fail-open）"
+
   # =====================================================================
   # 仿真端节点级独立回传通道消费组（V1.24.2 一键开通；与实例级 carla.* 分离）
   #   - 动态 Topic 模板 simulation.{node_id}.result，key = sim_id；
