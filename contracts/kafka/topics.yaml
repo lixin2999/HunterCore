@@ -331,11 +331,12 @@ carla_topics:
     consumers: [data-collector-carla, data-analytics-carla]
     schema: schemas/carla_sensor_data.schema.json
     lifecycle: per_simulation
-    description: "仿真回传：状态/事件/指标/传感器文件通知/产物；不传文件本体"
+    description: "仿真回传：状态/事件/指标/传感器文件通知/产物；不传文件本体（V1.30.0 新增可选顶层 quality 质量摘要与 sim_metrics/sim_status verdict/invalid_reasons，schema_version 1.1.0 兼容 1.0.0）"
     # V1.24.2：实例级 Topic 的生产者凭据来源由旧“运行环境手工注入”改为**节点 SCRAM 主体**（sim-{node_id}），
     #   与节点级回传通道共用同一 SCRAM 用户与证书（见 simulation_node_topics 与 scene-service x-hunter-sim-provisioning）。
 
   # ---- V1.29.0：SIL/VIL 统一闭环（单一仿真时钟 + 真 SIL 边缘闭环 + VIL 下行安全约束） ----
+  # ---- V1.30.0：SIL/VIL 三端闭环质量词表与评估三态（quality_flags / quality / verdict / invalid_reasons） ----
   - name: "carla.{sim_id}.vil_constraint"
     direction: carla_to_vehicle
     dynamic: true
@@ -372,7 +373,10 @@ carla_topics:
     description: |
       真 SIL 传感器馈送（仿真→车端算法栈）：信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；
       meta 携带 phase/sim_id/scene_id/map_id，boot 帧追加 initial_pose/streams/watchdog_ms/
-      run_id/calib_version/seed（V1.29.0 统一时钟与确定性契约）。仅 SIL 联调启用，实车严禁。
+      run_id/calib_version/seed（V1.29.0 统一时钟与确定性契约）。
+      V1.30.0 新增可选 quality_flags（受控词表：seq_gap/stream_stalled/clock_stalled/
+      clock_regressed/control_starved/barrier_miss/calibration_mismatch/first_control_timeout/
+      data_barrier_timeout）。仅 SIL 联调启用，实车严禁。
 
   - name: "carla.{sim_id}.edge_control"
     direction: vehicle_to_carla
@@ -392,6 +396,8 @@ carla_topics:
       真 SIL 控制回传（车端算法栈→仿真）：{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；
       sim_ts/step_id 绑定 CARLA 同步步进时钟（V1.29.0），仿真端按 seq latest-wins 消费，
       首帧超时/看门狗超时 → 仿真自车刹停并上报 PAUSED。
+      V1.30.0 新增可选 quality（车端链路质量快照：各流 recv/drop/seq_gaps、last_sim_ts、
+      clock_stalled_ms）/ quality_flags（受控词表）/ run_id（套件运行 ID 透传）。
 
 # =====================================================================
 # 二a′、仿真端节点级独立回传通道（V1.24.2 一键开通；与实例级 carla.{sim_id}.* 分离）

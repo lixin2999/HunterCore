@@ -135,13 +135,15 @@ services/{service-name}/
 | API 网关 | api-gateway | 8080 | 统一入口（全部 `/api/v1/**`，JWT 鉴权 + 五级限流） |
 | 场景生成 | scene-service | 8081 | `/api/v1/scene/**`（CRUD + 场景引擎：`/logical` `/generate` `/testcases` `/suites` `/semantics` 等；V1.29.0 新增测试集批量执行 `/suites/{id}/runs`） |
 | 数据采集 | data-collector | 8082 | `/api/v1/data/**` |
-| 数据分析 | data-analytics | 8083 | `/api/v1/analytics/**` |
+| 数据分析 | data-analytics | 8083 | `/api/v1/analytics/**`（V1.30.0 报告支持三态 `verdict=INVALID` 与 `invalid_reasons`，INVALID 不计等级/通过率） |
 | OTA 管理 | ota-service | 8084 | `/api/v1/ota/**` |
 | 远程操控 | remote-control | 8085 | `/api/v1/remote/**`、`/ws/remote/**`（WebSocket） |
 | VIL 数据面转发 | vil-forwarder | 8090 | 内部服务（不经网关；消费 `telemetry_clean`，产出 `carla.{sim_id}.vil_state`；V1.29.0 透传 `safety` 段与 `calib_version`） |
 | 数据消费解析与处理 | ingest-platform | 8089 | 未入网关路由表（服务未纳入部署编排；REST 供内部查询/导出：`/api/v1/bags|clips|tasks|artifacts|datasets|agents|commands`，V1.20.0；审查 P0/P1 整改见 V1.20.1/V1.20.2，功能遗漏汇总剩余（§12.3 DLT replay）见 V1.20.3） |
 
 ## 快速开始
+
+> **版本要点（V1.30.0）**：SIL/VIL 阶段 2 平台侧——① 契约新增质量字段：`carla_edge_control` 增可选 `quality`（各流 `recv/drop/seq_gaps`、`last_sim_ts`、`clock_stalled_ms`）与 `quality_flags`，`carla_edge_sensor` 增 `quality_flags`，`carla_sensor_data` 升 `schema_version=1.1.0`（兼容 1.0.0）并增顶层 `quality` 段；受控词表 9 词由 `verify_data_layer.py` 单一事实来源钉住；② 评估三态传输：`sim_metrics/sim_status` 与 `scene-engine.yaml` 的 `SuiteRunItem` 增 `verdict(PASSED/FAILED/INVALID)` 与 `invalid_reasons`，data-analytics 报告/sidecar/pointer/HTML 同步透传，`INVALID` 不计算等级且不计入通过率分母（`passed` 保留兼容）；配套 HunterSim 3.12.0（帧屏障 + INVALID）与 HunterEdge V0.5.0（`/clock` 中继 + `quality` 回传），变更与验证口径见 `release.md` V1.30.0。
 
 > **版本要点（V1.29.0）**：SIL/VIL 三端统一闭环的平台侧落地——① 契约新增 VIL 虚拟约束下行 `carla.{sim_id}.vil_constraint`（**只发约束不发指令**，默认双端关闭）与统一时钟/标定字段（`sim_ts/step_id/run_id/calib_version`）；② 新增**测试集批量执行 suite runs**（`POST /suites/{id}/runs` 202 派生：按地图分组 + 确定性种子 + 容量/地图亲和选点 + busy 指数退避重排队 + 租约超时回收，用法见 `docs/场景库使用手册.md` §9）；③ vil-forwarder 透传车端 `safety` 段与 `calib_version` 回灌孪生体。配套 HunterSim 3.11.0 / HunterEdge V0.4.0，变更与验证口径见 `release.md` V1.29.0。
 

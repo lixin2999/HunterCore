@@ -9522,3 +9522,76 @@ bash scripts/init-db.sh
 - 部署机升级后完成 suite runs 实机验收（多端点并行/busy 重排队/租约回收），回填 §6。
 - HunterEdge 两个 C++ gtest（虚拟约束仲裁/safety 段）待车端 colcon 复跑。
 - 前端 suite runs 页面不在本轮范围（当前走 API，用法见 `docs/场景库使用手册.md` §9）。
+
+## V1.30.0（SIL/VIL 阶段 2 平台侧：质量字段 C-B1 + 评估三态 C-B2）
+
+Date：2026-12-17
+变更类型：功能新增（契约先行 + data-analytics 报告侧；**需重建 `data-analytics` 镜像并重新生成 K8s 契约 ConfigMap**）；无 DDL 变更；配套 HunterSim 3.12.0 / HunterEdge V0.5.0 同轮升级
+
+### 1. 背景
+
+- 按 `docs/SIL-VIL三端闭环改进方案.md` §4.2 / §5 阶段 2：缺口 B（逐帧同步与三态判定缺失）要求公共信封支持质量标记、评估结果区分 `PASSED / FAILED / INVALID`，避免「丢帧/断流导致的数据无效」被记为算法 `FAILED` 或静默 `PASSED`。
+- 本轮 HunterCore 负责契约单一事实来源与报告消费侧：C-B1（`quality_flags`/`quality` 质量字段）与 C-B2（`verdict`/`invalid_reasons` 三态传输，`passed` 保留兼容）。
+
+### 2. 变更内容
+
+1. **Kafka 契约（C-B1/C-B2）**：
+   - 受控词表 9 词（`quality_flags` 与 `invalid_reasons` 共用，单一事实来源 `verify_data_layer.py#EXPECTED_QUALITY_FLAGS`）：`seq_gap`、`stream_stalled`、`clock_stalled`、`clock_regressed`、`control_starved`、`barrier_miss`、`calibration_mismatch`、`first_control_timeout`、`data_barrier_timeout`。
+   - `carla_edge_control.schema.json`：新增可选 `run_id`、`quality_flags`（9 词 enum、uniqueItems）与 `quality` 对象（`recv: {stream: {recv, drop, seq_gaps}}` + `last_sim_ts` + `clock_stalled_ms`，`additionalProperties=false`）；examples 追加含质量字段样例。
+   - `carla_edge_sensor.schema.json`：新增可选 `quality_flags`（9 词 enum）；examples 追加样例。
+   - `carla_sensor_data.schema.json`：`schema_version` 改为 `enum ["1.1.0", "1.0.0"]`（1.1.0 当前、1.0.0 兼容）；顶层新增可选 `quality`；新增 `definitions`：`qualitySummary`（各流 `frames/drops/drop_rate/seq_gaps`、`clock_stalled_ms`、`control_frames/control_seq_gaps`、`barrier_miss/barrier_timeout/first_control_timeout`、`quality_flags`）、`verdict`（`PASSED/FAILED/INVALID`）、`invalidReasons`（9 词 uniqueItems）；`sim_status.payload` 增 `verdict/invalid_reasons`；`sim_metrics.payload` 增 `verdict/invalid_reasons/data_quality`；examples 追加 1.1.0 INVALID 样例。
+   - `topics.yaml`：`sensor_data` / `edge_sensor` / `edge_control` 描述同步标注 V1.30.0 与词表说明（无新 topic）。
+2. **OpenAPI**：`scene-engine.yaml` 的 `SuiteRunItem` 新增 `verdict`（nullable，`PASSED/FAILED/INVALID`，description 说明 INVALID 单独计数、不计入 pass_rate 分母）与 `invalid_reasons`（9 词 uniqueItems）；`grade`/`result` 描述标注 V1.30.0 口径（INVALID 不参与等级计算）。
+3. **verify_data_layer.py**：新增 `EXPECTED_QUALITY_FLAGS` 与 `_check_carla_quality_contract`，在既有「消息 JSON Schema 全部合法」项内校验三份 schema 的词表逐项一致、`verdict` 取值域、`sim_status/sim_metrics` payload 新字段齐备、`edge_control.quality.recv` 存在；不新增 `ok()` 计数（始终保持 36 项）。
+4. **data-analytics 报告侧（C-B2）**：`app/services/simulation.py` 新增 `VERDICTS`/`INVALID_REASONS` 常量与归一化函数；`summarize_metrics` 提取 `verdict`/`invalid_reasons`（过滤受控词表外词、去重）/`data_quality`，缺省 `verdict` 由 `passed` 推导 `PASSED/FAILED`（旧载荷行为不变），`INVALID` 强制 `passed=False`；`generate` 在 `verdict=INVALID` 时**不计算等级**（避免因 `passed=False` 推成 `D`），并将 `verdict/invalid_reasons/data_quality` 写入 report/summary/sidecar/pointer 与返回值；`render_html` 头部增加 `verdict` 与 `invalid_reasons` 行。
+5. **测试**：`services/data-analytics/app/tests/test_simulation_report.py` 新增 3 项（`test_summarize_metrics_verdict_defaults_and_invalid_filter`、`test_render_html_shows_verdict_and_invalid_reasons`、`test_generate_invalid_verdict_skips_grade_and_keeps_reasons`）。
+
+### 3. 兼容性
+
+- **纯新增可选字段**：三份 Schema 均只增可选键，旧生产者/消费者不受影响；`schema_version` 为 `enum ["1.1.0", "1.0.0"]`，存量 `1.0.0` 消息仍合法（HunterSim 3.12.0 起新消息标 `1.1.0`）。
+- **data-analytics 旧行为不变**：无 `verdict` 的 `sim_metrics` 由 `passed` 推导 `PASSED/FAILED`，等级计算与既有报告一致；仅显式 `verdict=INVALID` 时跳过等级计算（`grade=null`）并强制 `passed=false`。
+- **报告新增键**：report 顶层与 summary 增 `verdict/invalid_reasons/data_quality`，sidecar/pointer 增 `verdict/invalid_reasons`（仅新增，不改旧键语义）；`grade` 在 INVALID 时为 `null`。
+- 无 DDL / 无 topic 变更；`consumer-groups.yaml` 无变化。
+
+### 4. 验证（本门禁实跑，Python 3.12 `.venv`）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| data-analytics 全量单测 | `pytest services/data-analytics/app/tests -q` | **128 passed** |
+| ruff | `ruff check services/data-analytics/app/services/simulation.py services/data-analytics/app/tests/test_simulation_report.py scripts/verify_data_layer.py` | **All checks passed** |
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **36 项通过，0 失败**（exit=0） |
+| Infra 契约校验 | `python scripts/verify_infra.py` | **全部校验通过**（exit=0） |
+
+### 5. 部署与生效
+
+> 在部署机 `/opt/HunterCore` 执行；`restart` 不会重读代码，必须用 `up -d --build` 重建容器。
+
+```bash
+cd /opt/HunterCore
+C=(docker compose -f infra/deploy/docker-compose.yml --project-directory .)
+
+# ① 重建 data-analytics 镜像并重建容器
+"${C[@]}" up -d --build data-analytics
+```
+
+- K8s 形态：`python3 scripts/generate_contracts_configmap.py` 重新生成契约 ConfigMap 并 apply，再滚动更新 data-analytics。
+- 无需重放 DDL、无需新建 topic。
+- 生效判据：`sim_metrics` 载荷带 `verdict/invalid_reasons/data_quality` 的报告 `summary.verdict` 与 `pointer.verdict` 一致；`verdict=INVALID` 报告 `grade=null`、`summary.passed=false`、`invalid_reasons` 仅含受控词表词。
+- 三端配套：HunterSim 3.12.0（发布 `1.1.0` 新信封 + INVALID 判定）、HunterEdge V0.5.0（`edge_control` 带 `quality` + `/clock` 中继）同轮升级才能形成完整质量闭环；仅升级 HunterCore 时存量行为不变。
+
+### 6. 风险
+
+- 受控词表变更需三端同步（schema enum / `simulation.py INVALID_REASONS` / `verify_data_layer.py EXPECTED_QUALITY_FLAGS` 三处，由 `verify_data_layer.py` 门禁兜底）。
+- INVALID 报告 `grade=null`，下游看板/列表若把 `grade` 当必填字符串需容忍空值（当前 `ReportMeta/ReportDetail` 为宽松 schema）。
+- 尚未在部署机实机验收「断流注入 → INVALID 报告」全链路，待回填实测读数。
+
+### 7. 回滚
+
+- 代码回滚：还原本条变更并重建 `data-analytics` 镜像；K8s 重新生成契约 ConfigMap。
+- **契约回滚顺序**：若 HunterSim 3.12.0 / HunterEdge V0.5.0 已启用新字段（`quality_flags`/`quality`/`verdict` 等），须先回滚两端的发送开关或版本，再回滚 `contracts/`（旧 schema 为 `additionalProperties=false`，新字段会被判非法）；仅回滚 HunterCore 时契约保留新字段不影响旧生产者。
+- 存量报告/对象无需清理（新增键向后兼容）。
+
+### 8. 待办
+
+- 部署机升级后回填断流注入 → INVALID 报告实机读数（§6）。
+- 阶段 3 契约（C-C VIL 双模式、C-D 五层算法评价、C-G 数据源标识）另立项迭代。

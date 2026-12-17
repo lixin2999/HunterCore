@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_edge_control.schema.json",
   "title": "HunterCore 真 SIL 控制回传 carla.{sim_id}.edge_control",
-  "description": "真 SIL 控制面（V3.9.0 引入，V1.29.0 登记契约并绑定仿真时钟）：HunterEdge sil_bridge_agent 将算法栈 /cmd_vel 回传 HunterSim EdgeLinkRuntime。{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；sim_ts/step_id 取自最近一帧 edge_sensor 的仿真时钟（V1.29.0），仿真端按 seq latest-wins 消费并叠加 sim-time 滞后看门狗。消息 key = sim_id。",
+  "description": "真 SIL 控制面（V3.9.0 引入，V1.29.0 登记契约并绑定仿真时钟，V1.30.0 新增可选 quality/quality_flags/run_id）：HunterEdge sil_bridge_agent 将算法栈 /cmd_vel 回传 HunterSim EdgeLinkRuntime。{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；sim_ts/step_id 取自最近一帧 edge_sensor 的仿真时钟（V1.29.0），仿真端按 seq latest-wins 消费并叠加 sim-time 滞后看门狗。V1.30.0：quality 为车端链路质量快照（各流 recv/drop/seq_gaps、last_sim_ts、clock_stalled_ms），quality_flags 使用受控词表（HUNTER仿真数据接口规范 §7.1），run_id 透传套件运行 ID。消息 key = sim_id。",
   "type": "object",
   "additionalProperties": false,
   "required": ["linear_x", "angular_z", "seq", "wall_ts_ns"],
@@ -34,6 +34,60 @@
       "type": "integer",
       "minimum": 0,
       "description": "控制帧绑定的 CARLA 同步步进序号（V1.29.0）"
+    },
+    "run_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "用例运行 ID（V1.30.0 透传；缺省 = 非套件运行的单实例）"
+    },
+    "quality_flags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "seq_gap",
+          "stream_stalled",
+          "clock_stalled",
+          "clock_regressed",
+          "control_starved",
+          "barrier_miss",
+          "calibration_mismatch",
+          "first_control_timeout",
+          "data_barrier_timeout"
+        ]
+      },
+      "description": "链路质量标记（V1.30.0，受控词表见 HUNTER仿真数据接口规范 §7.1）"
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "车端链路质量快照（V1.30.0，E-B）：各流 recv/drop/seq_gaps、last_sim_ts、clock_stalled_ms",
+      "properties": {
+        "recv": {
+          "type": "object",
+          "description": "各流接收/丢弃/跳号计数（键：lidar/rgb/depth/imu/ego_state）",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "recv": {"type": "integer", "minimum": 0},
+              "drop": {"type": "integer", "minimum": 0},
+              "seq_gaps": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "last_sim_ts": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "车端最近缓存的仿真时钟（秒）"
+        },
+        "clock_stalled_ms": {
+          "type": "number",
+          "minimum": 0,
+          "description": "仿真时钟停滞时长（毫秒；sim_ts 未推进的累计墙钟时长）"
+        }
+      }
     }
   },
   "examples": [
@@ -44,6 +98,24 @@
       "wall_ts_ns": 1724035200123000000,
       "sim_ts": 15.52,
       "step_id": 776
+    },
+    {
+      "linear_x": 0.3,
+      "angular_z": -0.01,
+      "seq": 12581,
+      "wall_ts_ns": 1724035200223000000,
+      "sim_ts": 15.54,
+      "step_id": 777,
+      "run_id": "run-20261023-0001",
+      "quality_flags": ["barrier_miss"],
+      "quality": {
+        "recv": {
+          "lidar": {"recv": 150, "drop": 2, "seq_gaps": 0},
+          "ego_state": {"recv": 300, "drop": 0, "seq_gaps": 1}
+        },
+        "last_sim_ts": 15.54,
+        "clock_stalled_ms": 0.0
+      }
     }
   ]
 }

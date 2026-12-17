@@ -34,6 +34,48 @@ _TERMINAL_STATUSES = frozenset({"COMPLETED", "SUCCEEDED", "FAILED", "CANCELED", 
 #: 成功终态（用于缺省 passed 判定）
 _SUCCESS_STATUSES = frozenset({"COMPLETED", "SUCCEEDED"})
 
+#: V1.30.0 评估三态（C-B2；与 carla_sensor_data.schema.json definitions.verdict 一致）
+VERDICTS = frozenset({"PASSED", "FAILED", "INVALID"})
+
+#: V1.30.0 INVALID 原因受控词表（与 carla_sensor_data.schema.json invalidReasons 一致）
+INVALID_REASONS = frozenset(
+    {
+        "seq_gap",
+        "stream_stalled",
+        "clock_stalled",
+        "clock_regressed",
+        "control_starved",
+        "barrier_miss",
+        "calibration_mismatch",
+        "first_control_timeout",
+        "data_barrier_timeout",
+    }
+)
+
+
+def _normalize_verdict(value: Any) -> str | None:
+    """归一化三态取值；非法/缺失返回 None。"""
+    if isinstance(value, str):
+        upper = value.strip().upper()
+        if upper in VERDICTS:
+            return upper
+    return None
+
+
+def _normalize_invalid_reasons(value: Any) -> list[str]:
+    """过滤为受控词表内的去重原因列表（保持输入顺序）。"""
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item in INVALID_REASONS and item not in out:
+            out.append(item)
+    return out
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
 
 def is_terminal_status(status: Any) -> bool:
     """CARLA 终态判定（大小写不敏感）。"""
@@ -113,9 +155,20 @@ def summarize_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
         "success_criteria_result": success,
         "grade": metrics.get("grade") if isinstance(metrics.get("grade"), str) else None,
         "score": _as_float(metrics.get("score")),
+        # V1.30.0 评估三态与数据质量（C-B2）
+        "verdict": _normalize_verdict(metrics.get("verdict")),
+        "invalid_reasons": _normalize_invalid_reasons(metrics.get("invalid_reasons")),
+        "data_quality": _as_dict(metrics.get("data_quality")),
     }
     explicit_passed = success.get("passed")
     summary["passed"] = explicit_passed if isinstance(explicit_passed, bool) else None
+    if summary["verdict"] is None:
+        if summary["passed"] is True:
+            summary["verdict"] = "PASSED"
+        elif summary["passed"] is False:
+            summary["verdict"] = "FAILED"
+    if summary["verdict"] == "INVALID":
+        summary["passed"] = False
     return summary
 
 
@@ -183,6 +236,8 @@ def render_html(report: dict[str, Any]) -> bytes:
         f"scene_id: {html.escape(str(report.get('scene_id')))}<br>"
         f"status: {html.escape(str(report.get('sim_status')))}<br>"
         f"grade: {html.escape(str(summary.get('grade')))}<br>"
+        f"verdict: {html.escape(str(summary.get('verdict')))}<br>"
+        f"invalid_reasons: {html.escape(str(summary.get('invalid_reasons') or []))}<br>"
         f"score: {html.escape(str(summary.get('score')))}</p>"
         f"{body}</body></html>"
     ).encode()
@@ -250,7 +305,12 @@ class SimulationReportService:
                     str(status).strip().upper() in _SUCCESS_STATUSES
                     and (collisions in (None, 0))
                 )
-        if not summary.get("grade"):
+        if summary.get("verdict") is None:
+            summary["verdict"] = "PASSED" if summary.get("passed") is True else "FAILED"
+        if summary["verdict"] == "INVALID":
+            # V1.30.0：INVALID 单独计数且不计入通过率/等级统计（不因 passed=False 推 D）
+            summary["passed"] = False
+        elif not summary.get("grade"):
             summary["grade"] = compute_grade(
                 score=summary.get("score"),
                 collision_rate=collision_rate,
@@ -268,6 +328,9 @@ class SimulationReportService:
             "vehicle_id": vehicle_id,
             "mode": mode,
             "sim_status": status,
+            "verdict": summary["verdict"],
+            "invalid_reasons": list(summary.get("invalid_reasons") or []),
+            "data_quality": summary.get("data_quality") or {},
             "start_time": start_time,
             "end_time": end_time,
             "generated_at": now,
@@ -320,6 +383,7 @@ class SimulationReportService:
             "trigger": "schedule",
             "artifacts": artifacts,
             "summary": summary,
+            "verdict": summary["verdict"],
         }
         # 设计 7.4.3 规定的 sidecar 键（与报告同目录）；同时保留 reports/ 布局供列表接口复用
         meta_key = f"{self._prefix}/{day}/{report_id}.meta.json"
@@ -338,6 +402,8 @@ class SimulationReportService:
             "grade": summary.get("grade"),
             "score": summary.get("score"),
             "sim_status": status,
+            "verdict": summary["verdict"],
+            "invalid_reasons": list(summary.get("invalid_reasons") or []),
             "updated_at": now,
         }
         await self._storage.put_json(self._pointer_key, pointer)
@@ -354,6 +420,8 @@ class SimulationReportService:
             "object_key": object_key,
             "size_bytes": len(payload),
             "grade": summary.get("grade"),
+            "verdict": summary["verdict"],
+            "invalid_reasons": list(summary.get("invalid_reasons") or []),
             "score": summary.get("score"),
         }
 

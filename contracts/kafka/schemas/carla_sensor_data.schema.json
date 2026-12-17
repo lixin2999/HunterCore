@@ -2,14 +2,14 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_sensor_data.schema.json",
   "title": "HunterCore 仿真回传 carla.{sim_id}.sensor_data",
-  "description": "仿真回传面：CARLA / eval-service 按 sim_id 隔离发布状态、遥测、事件、指标、文件通知与产物。消息 key = sim_id；SIL 模式 vehicle_id 允许为 null，data-collector 落库/转发 sensor_file 时使用 SIM-{sim_id}。消费组：data-collector-carla、data-analytics-carla。",
+  "description": "仿真回传面：CARLA / eval-service 按 sim_id 隔离发布状态、遥测、事件、指标、文件通知与产物。消息 key = sim_id；SIL 模式 vehicle_id 允许为 null，data-collector 落库/转发 sensor_file 时使用 SIM-{sim_id}。消费组：data-collector-carla、data-analytics-carla。V1.30.0：新增顶层可选 quality（数据质量摘要）、schema_version 1.1.0（兼容 1.0.0）；sim_metrics/sim_status payload 新增 verdict（PASSED/FAILED/INVALID）与 invalid_reasons（受控词表见 HUNTER仿真数据接口规范 §7.1）、data_quality。",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "sim_id", "timestamp", "seq", "type", "payload"],
   "properties": {
     "schema_version": {
-      "const": "1.0.0",
-      "description": "契约版本；不兼容变更升主版本"
+      "enum": ["1.1.0", "1.0.0"],
+      "description": "契约版本；V1.30.0 起当前版本 1.1.0（含 quality/verdict/invalid_reasons），保留 1.0.0 兼容旧生产者；不兼容变更升主版本"
     },
     "sim_id": {
       "type": "string",
@@ -58,6 +58,79 @@
     "payload": {
       "type": "object",
       "description": "类型相关载荷（见 allOf 条件约束）"
+    },
+    "quality": {
+      "$ref": "#/definitions/qualitySummary",
+      "description": "数据质量摘要（V1.30.0，C-B1，可选）：各流 frames/drops/drop_rate/seq_gaps、clock_stalled_ms、control_frames、control_seq_gaps、barrier_miss、barrier_timeout、first_control_timeout、quality_flags"
+    }
+  },
+  "definitions": {
+    "qualitySummary": {
+      "type": "object",
+      "description": "数据质量摘要（V1.30.0，评估用于三态判定 data_quality）",
+      "properties": {
+        "streams": {
+          "type": "object",
+          "description": "各流质量统计（键：lidar/rgb/depth/imu/ego_state）",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "frames": {"type": "integer", "minimum": 0},
+              "drops": {"type": "integer", "minimum": 0},
+              "drop_rate": {"type": "number", "minimum": 0, "maximum": 1},
+              "seq_gaps": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "clock_stalled_ms": {"type": "number", "minimum": 0},
+        "control_frames": {"type": "integer", "minimum": 0},
+        "control_seq_gaps": {"type": "integer", "minimum": 0},
+        "barrier_miss": {"type": "integer", "minimum": 0},
+        "barrier_timeout": {"type": "boolean"},
+        "first_control_timeout": {"type": "boolean"},
+        "quality_flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "seq_gap",
+              "stream_stalled",
+              "clock_stalled",
+              "clock_regressed",
+              "control_starved",
+              "barrier_miss",
+              "calibration_mismatch",
+              "first_control_timeout",
+              "data_barrier_timeout"
+            ]
+          }
+        }
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["PASSED", "FAILED", "INVALID"],
+      "description": "三态判定（V1.30.0）：PASSED/FAILED 参与通过率统计；INVALID 单独计数且不计入 pass_rate 分母"
+    },
+    "invalidReasons": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "seq_gap",
+          "stream_stalled",
+          "clock_stalled",
+          "clock_regressed",
+          "control_starved",
+          "barrier_miss",
+          "calibration_mismatch",
+          "first_control_timeout",
+          "data_barrier_timeout"
+        ]
+      },
+      "description": "INVALID 原因（V1.30.0，受控词表见 HUNTER仿真数据接口规范 §7.1）"
     }
   },
   "allOf": [
@@ -86,7 +159,9 @@
                 "description": "显式任务状态机阶段（V1.29.0，与 status 互补：status 为平台生命周期，phase 为执行平面细粒度阶段）"
               },
               "message": {"type": "string", "maxLength": 512},
-              "updated_at": {"type": "number"}
+              "updated_at": {"type": "number"},
+              "verdict": {"$ref": "#/definitions/verdict"},
+              "invalid_reasons": {"$ref": "#/definitions/invalidReasons"}
             }
           }
         }
@@ -165,7 +240,10 @@
               "task": {"type": "object"},
               "success_criteria_result": {"type": "object"},
               "grade": {"type": "string", "maxLength": 16},
-              "score": {"type": "number"}
+              "score": {"type": "number"},
+              "verdict": {"$ref": "#/definitions/verdict"},
+              "invalid_reasons": {"$ref": "#/definitions/invalidReasons"},
+              "data_quality": {"$ref": "#/definitions/qualitySummary"}
             }
           }
         }
@@ -254,6 +332,49 @@
         "task": {"completion": 1.0},
         "grade": "A",
         "success_criteria_result": {"collision_free": true}
+      }
+    },
+    {
+      "schema_version": "1.1.0",
+      "sim_id": "sim-20261023-0001",
+      "vehicle_id": null,
+      "scene_id": "8f0c2a3e-6c1b-4a7e-9f2d-1b2c3d4e5f60",
+      "timestamp": 1724035202.0,
+      "seq": 44,
+      "type": "sim_metrics",
+      "payload": {
+        "safety": {"collision_count": 0},
+        "efficiency": {"avg_speed": 1.5},
+        "comfort": {"max_acceleration": 0.8},
+        "task": {"completion": 0.0},
+        "grade": "D",
+        "passed": false,
+        "verdict": "INVALID",
+        "invalid_reasons": ["control_starved"],
+        "success_criteria_result": {"collision_free": true},
+        "data_quality": {
+          "streams": {
+            "lidar": {"frames": 0, "drops": 0, "drop_rate": 0.0, "seq_gaps": 0},
+            "ego_state": {"frames": 20, "drops": 0, "drop_rate": 0.0, "seq_gaps": 0}
+          },
+          "clock_stalled_ms": 0.0,
+          "control_frames": 0,
+          "control_seq_gaps": 0,
+          "barrier_miss": 0,
+          "barrier_timeout": false,
+          "first_control_timeout": false,
+          "quality_flags": ["control_starved"]
+        }
+      },
+      "quality": {
+        "streams": {
+          "ego_state": {"frames": 20, "drops": 0, "drop_rate": 0.0, "seq_gaps": 0}
+        },
+        "control_frames": 0,
+        "control_seq_gaps": 0,
+        "barrier_miss": 0,
+        "barrier_timeout": false,
+        "quality_flags": ["control_starved"]
       }
     }
   ]

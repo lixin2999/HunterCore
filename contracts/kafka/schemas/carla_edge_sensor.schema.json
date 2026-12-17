@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_edge_sensor.schema.json",
   "title": "HunterCore 真 SIL 传感器馈送 carla.{sim_id}.edge_sensor",
-  "description": "真 SIL 数据面（V3.9.0 引入，V1.29.0 登记契约）：HunterSim EdgeLinkRuntime 按 sim_id 隔离发布传感器帧与自车状态，HunterEdge sil_bridge_agent 消费后注入真实 ROS 2 输入话题。信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；sim_ts 为 CARLA 仿真时间（单一时钟源），wall_ts_ns 为墙钟纳秒（仅链路诊断）。meta.phase=boot 帧携带会话初始化（initial_pose/streams/watchdog_ms/run_id/calib_version/seed）。消息 key = sim_id。仅 SIL 联调启用，实车严禁。",
+  "description": "真 SIL 数据面（V3.9.0 引入，V1.29.0 登记契约，V1.30.0 新增可选 quality_flags）：HunterSim EdgeLinkRuntime 按 sim_id 隔离发布传感器帧与自车状态，HunterEdge sil_bridge_agent 消费后注入真实 ROS 2 输入话题。信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；sim_ts 为 CARLA 仿真时间（单一时钟源），wall_ts_ns 为墙钟纳秒（仅链路诊断）。meta.phase=boot 帧携带会话初始化（initial_pose/streams/watchdog_ms/run_id/calib_version/seed）。V1.30.0：quality_flags 为链路质量标记（受控词表见 HUNTER仿真数据接口规范 §7.1）。消息 key = sim_id。仅 SIL 联调启用，实车严禁。",
   "type": "object",
   "additionalProperties": false,
   "required": ["stream", "sim_ts", "wall_ts_ns", "seq", "meta", "payload_b64"],
@@ -47,6 +47,25 @@
     "payload_b64": {
       "type": "string",
       "description": "帧载荷 base64（图像 JPEG/PNG、点云二进制、IMU/ego_state JSON）；session 帧为空串"
+    },
+    "quality_flags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "seq_gap",
+          "stream_stalled",
+          "clock_stalled",
+          "clock_regressed",
+          "control_starved",
+          "barrier_miss",
+          "calibration_mismatch",
+          "first_control_timeout",
+          "data_barrier_timeout"
+        ]
+      },
+      "description": "链路质量标记（V1.30.0，受控词表见 HUNTER仿真数据接口规范 §7.1；如 barrier_miss / stream_stalled / clock_stalled）"
     }
   },
   "examples": [
@@ -76,6 +95,15 @@
         "streams": {"rgb_fps": 10, "lidar_fps": 10, "imu_fps": 50, "ego_state_fps": 50}
       },
       "payload_b64": ""
+    },
+    {
+      "stream": "lidar",
+      "sim_ts": 15.54,
+      "wall_ts_ns": 1724035200223000000,
+      "seq": 777,
+      "meta": {"phase": "run", "sim_id": "sim-20261023-0001", "scene_id": "scene-001", "map_id": "Town03", "step_id": 777},
+      "payload_b64": "AAAAAA==",
+      "quality_flags": ["stream_stalled"]
     }
   ]
 }

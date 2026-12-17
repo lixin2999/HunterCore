@@ -2037,10 +2037,31 @@ components:
         instance_id: { type: string, nullable: true, description: HunterSim 仿真实例 ID }
         lease_deadline: { type: string, format: date-time, nullable: true }
         retry_count: { type: integer, minimum: 0, maximum: 10 }
-        grade: { type: string, nullable: true, enum: [S, A, B, C, D], description: 仿真端评估等级（NULL = 未产出） }
+        grade: { type: string, nullable: true, enum: [S, A, B, C, D], description: 仿真端评估等级（NULL = 未产出；V1.30.0 起 INVALID 场景不入等级/通过率统计） }
+        verdict:
+          type: string
+          nullable: true
+          enum: [PASSED, FAILED, INVALID]
+          description: 仿真端三态判定（V1.30.0，C-B2）；NULL = 未产出；INVALID 单独计数且不计入 suite run 通过率分母
+        invalid_reasons:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+              - seq_gap
+              - stream_stalled
+              - clock_stalled
+              - clock_regressed
+              - control_starved
+              - barrier_miss
+              - calibration_mismatch
+              - first_control_timeout
+              - data_barrier_timeout
+          description: INVALID 原因（V1.30.0，受控词表见 HUNTER仿真数据接口规范 §7.1）
         result:
           type: object
-          description: eval 摘要 + 回放包/产物引用（replay_manifest / eval.json / events.jsonl 的 MinIO 指针）
+          description: eval 摘要 + 回放包/产物引用（replay_manifest / eval.json / events.jsonl 的 MinIO 指针）；V1.30.0 起含 verdict / invalid_reasons / evaluation.data_quality
         error_message: { type: string, nullable: true }
         create_time: { type: string, format: date-time }
         update_time: { type: string, format: date-time }

@@ -11,6 +11,7 @@ from app.repositories.reports import ReportRepository
 from app.services.simulation import (
     SimulationReportService,
     is_terminal_status,
+    render_html,
     summarize_metrics,
 )
 
@@ -63,6 +64,89 @@ def test_summarize_metrics_extracts_safety_and_grade() -> None:
     assert summary["grade"] == "A"
     assert summary["score"] == 90.0
     assert summary["passed"] is True
+
+
+def test_summarize_metrics_verdict_defaults_and_invalid_filter() -> None:
+    """V1.30.0：三态缺省推导 + INVALID 原因过滤 + 数据质量透传。"""
+    passed = summarize_metrics({"success_criteria_result": {"passed": True}})
+    assert passed["verdict"] == "PASSED"
+    assert passed["invalid_reasons"] == []
+    assert passed["data_quality"] == {}
+
+    failed = summarize_metrics({"success_criteria_result": {"passed": False}})
+    assert failed["verdict"] == "FAILED"
+
+    invalid = summarize_metrics(
+        {
+            "success_criteria_result": {"passed": True},
+            "verdict": "invalid",
+            "invalid_reasons": ["control_starved", "bogus", "control_starved"],
+            "data_quality": {"streams": {"lidar": {"frames": 10}}},
+        }
+    )
+    assert invalid["verdict"] == "INVALID"
+    assert invalid["invalid_reasons"] == ["control_starved"]
+    assert invalid["passed"] is False
+    assert invalid["data_quality"] == {"streams": {"lidar": {"frames": 10}}}
+
+    assert summarize_metrics({"verdict": "unknown"})["verdict"] is None
+
+
+def test_render_html_shows_verdict_and_invalid_reasons() -> None:
+    html_text = render_html(
+        {
+            "report_id": "r-1",
+            "sim_id": "sim-1",
+            "scene_id": "scene-1",
+            "sim_status": "FAILED",
+            "summary": {
+                "grade": None,
+                "verdict": "INVALID",
+                "invalid_reasons": ["control_starved"],
+                "score": None,
+            },
+        }
+    ).decode()
+    assert "verdict: INVALID" in html_text
+    assert "control_starved" in html_text
+
+
+@pytest.mark.asyncio
+async def test_generate_invalid_verdict_skips_grade_and_keeps_reasons() -> None:
+    """V1.30.0：verdict=INVALID 不参与等级计算，并透传到 report/meta/pointer。"""
+    storage = FakeStorage()
+    service = SimulationReportService(
+        storage, ReportRepository(storage, prefix="reports"), pointer_key="eval/simulation/latest.json"
+    )
+    result = await service.generate(
+        sim_id="sim-invalid",
+        scene_id="scene-1",
+        vehicle_id=None,
+        status="FAILED",
+        metrics={
+            "success_criteria_result": {"passed": False},
+            "verdict": "INVALID",
+            "invalid_reasons": ["control_starved", "not_a_reason"],
+            "data_quality": {"control_frames": 0},
+            "score": 0,
+        },
+        timestamp=1724035200.0,
+    )
+    assert result["verdict"] == "INVALID"
+    assert result["invalid_reasons"] == ["control_starved"]
+    assert result["grade"] is None
+    report = storage.docs[result["object_key"]]
+    assert report["verdict"] == "INVALID"
+    assert report["invalid_reasons"] == ["control_starved"]
+    assert report["data_quality"] == {"control_frames": 0}
+    assert report["summary"]["passed"] is False
+    assert report["summary"]["grade"] is None
+    meta = storage.docs[f"reports/scene_test/{result['report_id']}.json"]
+    assert meta["verdict"] == "INVALID"
+    pointer = storage.docs["eval/simulation/latest.json"]
+    assert pointer["verdict"] == "INVALID"
+    assert pointer["invalid_reasons"] == ["control_starved"]
+    assert pointer["grade"] is None
 
 
 @pytest.mark.asyncio

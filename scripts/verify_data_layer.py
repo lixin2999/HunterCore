@@ -187,6 +187,20 @@ EXPECTED_CARLA_TOPICS: dict[str, tuple[int, int]] = {
     "carla.{sim_id}.edge_control": (3, 86_400_000),
 }
 
+#: V1.30.0 仿真链路质量受控词表（quality_flags / invalid_reasons 共用）
+#: 三份 carla_*.schema.json 的 enum 必须与此逐项一致（单一事实来源）。
+EXPECTED_QUALITY_FLAGS: tuple[str, ...] = (
+    "seq_gap",
+    "stream_stalled",
+    "clock_stalled",
+    "clock_regressed",
+    "control_starved",
+    "barrier_miss",
+    "calibration_mismatch",
+    "first_control_timeout",
+    "data_barrier_timeout",
+)
+
 #: 仿真端节点级独立回传 Topic（topics.yaml#simulation_node_topics；V1.24.2）
 #: 不静态创建，按 node_id 由 scene-service 一键开通（provisionSimNode）创建 / deprovision 删除。
 EXPECTED_SIMULATION_TOPICS: dict[str, tuple[int, int]] = {
@@ -1183,6 +1197,62 @@ def has_enum(node: Any) -> bool:
     return False
 
 
+def _enum_values(node: Any) -> list[str]:
+    """取 schema 节点的 enum 值列表（非列表返回空）。"""
+    if not isinstance(node, dict):
+        return []
+    enum = node.get("enum")
+    return [str(value) for value in enum] if isinstance(enum, list) else []
+
+
+def _check_carla_quality_contract(name: str, schema: dict[str, Any]) -> None:
+    """V1.30.0：三份 CARLA Schema 的质量词表与三态字段一致性校验。"""
+    expected = list(EXPECTED_QUALITY_FLAGS)
+    defs = schema.get("definitions") if isinstance(schema.get("definitions"), dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    if name == "carla_sensor_data.schema.json":
+        reasons_node = (defs.get("invalidReasons") or {}).get("items")
+        if _enum_values(reasons_node) != expected:
+            fail(f"{name}: definitions.invalidReasons 词表与受控词表不一致")
+        verdict_enum = _enum_values(defs.get("verdict"))
+        if verdict_enum != ["PASSED", "FAILED", "INVALID"]:
+            fail(f"{name}: definitions.verdict 取值域必须为 PASSED/FAILED/INVALID -> {verdict_enum}")
+        flags_node = ((defs.get("qualitySummary") or {}).get("properties") or {}).get("quality_flags", {})
+        if _enum_values((flags_node or {}).get("items")) != expected:
+            fail(f"{name}: qualitySummary.quality_flags 词表与受控词表不一致")
+        for branch in schema.get("allOf", []):
+            if not isinstance(branch, dict):
+                continue
+            cond = ((branch.get("if") or {}).get("properties") or {}).get("type", {}).get("const")
+            payload_props = (
+                ((branch.get("then") or {}).get("properties") or {})
+                .get("payload", {})
+                .get("properties", {})
+            )
+            if cond == "sim_status" and (
+                "verdict" not in payload_props or "invalid_reasons" not in payload_props
+            ):
+                fail(f"{name}: sim_status payload 缺少 verdict/invalid_reasons")
+            if cond == "sim_metrics":
+                missing = [
+                    key
+                    for key in ("verdict", "invalid_reasons", "data_quality")
+                    if key not in payload_props
+                ]
+                if missing:
+                    fail(f"{name}: sim_metrics payload 缺少 {missing}")
+        return
+    flags = _enum_values((props.get("quality_flags") or {}).get("items"))
+    if flags != expected:
+        fail(f"{name}: quality_flags 词表与受控词表不一致")
+    if name == "carla_edge_control.schema.json":
+        quality = props.get("quality")
+        if not isinstance(quality, dict):
+            fail(f"{name}: 缺少 quality 对象（V1.30.0 车端链路质量快照）")
+        elif not isinstance((quality.get("properties") or {}).get("recv"), dict):
+            fail(f"{name}: quality 缺少 recv 字段")
+
+
 def check_json_schemas() -> None:
     """校验 7：JSON Schema（draft-07）合法、required/enum 齐备、examples 自校验通过。"""
     try:
@@ -1222,6 +1292,12 @@ def check_json_schemas() -> None:
             fail(f"{name}: 缺少顶层 required 字段声明")
         if name in enum_required and not has_enum(schema):
             fail(f"{name}: 缺少受控词表 enum 约束")
+        if name in (
+            "carla_edge_sensor.schema.json",
+            "carla_edge_control.schema.json",
+            "carla_sensor_data.schema.json",
+        ):
+            _check_carla_quality_contract(name, schema)
         examples = schema.get("examples") or []
         if not examples:
             fail(f"{name}: 缺少 examples（无法自校验）")
