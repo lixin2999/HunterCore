@@ -9683,3 +9683,55 @@ sudo bash scripts/init-db.sh
 
 - 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数。
 - 阶段 3 契约（C-C VIL 双模式、C-D 五层算法评价、C-G 数据源标识）另立项迭代。
+
+---
+
+## V1.30.2（现场真 SIL 三端闭环配套复验：无契约变更，配套 HunterSim 3.12.2 / HunterEdge V0.5.2）
+
+Date：2026-12-18
+变更类型：配套验证与文档联动（**无契约/代码/DDL 变更**；不需重建镜像、不需重放 DDL、不需重新生成契约 ConfigMap）；配套 HunterSim 3.12.2 / HunterEdge V0.5.2 同轮整改
+
+### 1. 背景
+
+- 现场真 SIL 联调（HunterSim `huntersim up` 日志 + 车端 `hunter_sil_up.sh` 日志 + `/viz` 面板截图）暴露 4 类跨端问题：① 仿真端帧屏障 `Condition.wait` 持锁阻塞把 tick 拖到 ~10Hz；② 场景 elapsed 混用墙钟；③ `/viz` 面板未展示 `verdict`/`invalid_reasons`；④ 车端控制回传帧 `sim_ts`/`step_id` 被乱序旧帧回退、明细「超看门狗」对稀疏流误报。
+- 本轮修复分别落在仿真端（HunterSim `release.md` V3.12.2）与车端（HunterEdge `release.md` V0.5.2）；平台侧契约（`carla_sensor_data` / `carla_edge_control` / `suite_run_items`）已由 V1.30.1 落定，**本版无需改契约**，仅做门禁复验与版本联动。
+
+### 2. 变更内容
+
+1. **无代码/契约/DDL 变更**：V1.30.1 的 37 项门禁（含 7b 三态/质量词表契约一致）直接复验通过；Kafka schema / OpenAPI / enums / DDL 保持 V1.30.1 内容。
+2. **三端配套口径登记**（文档联动）：
+   - HunterSim 3.12.2：帧屏障改非阻塞 + 容忍窗口 `frame_barrier_slack_steps`（默认 10 步/200ms）、场景 elapsed 按仿真时钟、`/viz` 面板展示 `verdict`/`invalid_reasons`；`carla_sensor_data` 输出 `verdict`/`invalid_reasons`/`quality.edge_side` 口径不变（对齐 V1.30.1 契约）。
+   - HunterEdge V0.5.2：控制回传帧 `sim_ts`/`step_id` 单调取大、明细流阈值按实测到达频率自适应；`carla_edge_control` 键集与 `quality` 1Hz 节流口径不变。
+3. **README 版本要点/门禁行同步**（见 §6 文档同步）。
+
+### 3. 兼容性
+
+- 无接口/契约/DDL 变化，完全向后兼容；旧版车端/仿真端与 V1.30.2 平台侧混跑行为与 V1.30.1 一致。
+
+### 4. 验证（本门禁实跑，Python 3.12）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（exit=0） |
+| Infra 契约校验 | `python scripts/verify_infra.py` | **全部校验通过**（exit=0） |
+| 三端配套 | HunterSim `pytest tests -q` / HunterEdge `pytest -q test` | HunterSim **2067 passed**（V3.12.2）/ HunterEdge **229 passed**（V0.5.2） |
+
+### 5. 部署与生效
+
+- 平台侧**无需部署动作**：无镜像重建、无 DDL 重放、无 ConfigMap 重新生成。
+- 三端配套升级：仿真机 `huntersim down && huntersim up` 升 HunterSim 3.12.2（`.env` 可选 `EDGE_LINK_FRAME_BARRIER_SLACK_STEPS`，默认 10）；Jetson 升 HunterEdge V0.5.2（`colcon build --symlink-install --packages-select sil_bridge_agent` 后重启 SIL 栈）。
+- 生效判据：仿真端 tick 稳定 ≈50Hz 且无帧屏障阻塞；`/viz` 面板可见 `verdict`/`invalid_reasons`（INVALID 有标注）；车端控制回传帧 `sim_ts`/`step_id` 单调不回退、`SIL 数据｜` 明细低频流无 ⚠ 误报。
+
+### 6. 风险
+
+- 无新增风险；两端需同时升级才形成闭环（仅升仿真端不升车端：单调性未修，旧帧仍可能回退回传字段，但仿真端帧屏障已非阻塞不再拖慢 tick）。
+
+### 7. 回滚
+
+- 平台侧无变更，无需回滚；两端按各自 `release.md` 回滚代码重编重启即可。
+
+### 8. 待办（未闭环，如实标注）
+
+- 本机 Windows 无 bash/ROS2：HunterEdge `bash -n hunter_sil_up.sh`、车端 `colcon build` 重编与 V0.5.2 实机验证待 Jetson 现场执行；HunterSim V3.12.2 真 SIL 现场联调（帧屏障容忍窗口默认值、`/viz` 面板展示）待复核。
+- 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数（延自 V1.30.1 §8）。
+
