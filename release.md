@@ -9735,3 +9735,56 @@ Date：2026-12-18
 - 本机 Windows 无 bash/ROS2：HunterEdge `bash -n hunter_sil_up.sh`、车端 `colcon build` 重编与 V0.5.2 实机验证待 Jetson 现场执行；HunterSim V3.12.2 真 SIL 现场联调（帧屏障容忍窗口默认值、`/viz` 面板展示）待复核。
 - 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数（延自 V1.30.1 §8）。
 
+---
+
+## V1.30.3（现场真 SIL 上行吞吐/积压与脚本判读配套复验：无契约变更，配套 HunterSim 3.12.3 / HunterEdge V0.5.3）
+
+Date：2026-12-18
+变更类型：配套验证与文档联动（**无契约/代码/DDL 变更**；不需重建镜像、不需重放 DDL、不需重新生成契约 ConfigMap）；配套 HunterSim 3.12.3 / HunterEdge V0.5.3 同轮整改
+
+### 1. 背景
+
+- 2026-12-18 修复后真 SIL 现场复测暴露剩余问题：① 仿真端上行未按采集时刻限频，编码队列积压后突发误丢/旧步晚发，`ego_state` 限频丢弃未计入面板；② Lidar 蓝图未设 `sensor_tick`，每仿真 tick 出帧打满编码与上行；③ `overview` 编码忙仍整帧拷贝、depth 分发特定路径 `UnboundLocalError`、`_feed_edge_link` 超龄 `step_id` 仍上行（车端单调 max 回显滞后/屏障超时）；④ 场景状态机 elapsed/progress 仍按墙钟；⑤ 车端脚本 ② 后仍误报旧轮警示/继续待命、运行期心跳误打待命并贴旧行、⑦ 深度 0.5Hz 低频档被误判稀疏阻断 ✓。
+- 本轮修复分别落在仿真端（HunterSim `release.md` V3.12.3）与车端（HunterEdge `release.md` V0.5.3）；平台侧契约已由 V1.30.1 落定，**本版无需改契约**，仅做门禁复验与版本联动。
+
+### 2. 变更内容
+
+1. **无代码/契约/DDL 变更**：V1.30.1 的 37 项门禁（含 7b 三态/质量词表契约一致）直接复验通过；Kafka schema / OpenAPI / enums / DDL 保持 V1.30.1 内容。
+2. **三端配套口径登记**（文档联动）：
+   - HunterSim 3.12.3：`EdgeLinkRuntime` 上行限频改按采集时刻 `sim_ts` 双轴隔离（`ego_state` 限频丢弃计入 `_rate_drops`）、新增只读 `frame_fps_map()` 采集端早筛（`hooks["edge_link_fps"]`）、producer `max_block_ms=250`；Lidar `sensor_tick=1/rotation_frequency_hz`；`overview` 编码忙/积压整帧跳过；depth `meters=b""` 修复；`_feed_edge_link` 超龄超 5 步不上行；`SceneStateManager.set_sim_elapsed()` 注入仿真时钟；`ego_speed_stuck` 增 `fwd=/steer=` 与运行态 autopilot、`_diagnose_edge_physical_stuck` 仅诊断、事件动作日志去重。**`carla_sensor_data` / `carla_edge_control` 契约与键集不变**。
+   - HunterEdge V0.5.3：`hunter_sil_up.sh` 三处判读修复（旧轮警示只在待命态报一次；30s 心跳按会话态分支并切片回贴；⑦ 深度 <1Hz 仅明细带 ⚠ 或整场未收到帧才判稀疏）；桥接代码、`carla_edge_control` 键集与 `quality` 1Hz 节流口径不变。
+3. **README 版本要点/门禁行同步**（见 §6 文档同步）。
+
+### 3. 兼容性
+
+- 无接口/契约/DDL 变化，完全向后兼容；旧版车端/仿真端与 V1.30.3 平台侧混跑行为与 V1.30.2 一致。
+
+### 4. 验证（本门禁实跑，Python 3.12）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（exit=0） |
+| 三端配套 | HunterSim `pytest tests -q` / HunterEdge `pytest -q test` | HunterSim **2091 passed**（V3.12.3）/ HunterEdge **229 passed**（V0.5.3，桥接未改） |
+
+### 5. 部署与生效
+
+- 平台侧**无需部署动作**：无镜像重建、无 DDL 重放、无 ConfigMap 重新生成。
+- 三端配套升级：仿真机 `huntersim down && huntersim up` 升 HunterSim 3.12.3（无新增环境变量）；Jetson 升 HunterEdge V0.5.3（仅同步 `hunter_sil_up.sh`，无需 colcon）。
+- 生效判据：仿真端 `限流丢弃` 不再突发异常升高且 `ego_state` 计入面板；`/viz` elapsed/progress 与仿真时钟同源；车端脚本 ② 后不再误报旧轮警示、运行期心跳为 `⏳ SIL 运行中`、⑦ 深度低频档温和提示不阻断 ✓。
+
+### 6. 风险
+
+- 无新增风险；HunterSim V3.12.3 的采集端早筛依赖 `edge_link_sink` + `edge_link_fps` 双 hook（旧装配缺 hook 时退回不筛，行为不变）；车端脚本判读修复仅影响提示文案与 ✓ 判定，不改变实际链路控制。
+
+### 7. 回滚
+
+- 平台侧无变更，无需回滚；两端按各自 `release.md` 回滚代码重编重启即可。
+
+### 8. 待办（未闭环，如实标注）
+
+- 本机 Windows 无 bash/ROS2：HunterEdge V0.5.3 `bash -n hunter_sil_up.sh` 未跑、车端 colcon 重编与现场实机验证待 Jetson 执行；HunterSim V3.12.3 真 SIL 现场吞吐/回显时延待复测。
+- 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数（延自 V1.30.1 §8）。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.3（置顶，原 V1.30.2 保留）；门禁行标注 V1.30.3 复验通过。
