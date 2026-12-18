@@ -61,19 +61,21 @@
     },
     "quality": {
       "$ref": "#/definitions/qualitySummary",
-      "description": "数据质量摘要（V1.30.0，C-B1，可选）：各流 frames/drops/drop_rate/seq_gaps、clock_stalled_ms、control_frames、control_seq_gaps、barrier_miss、barrier_timeout、first_control_timeout、quality_flags"
+      "description": "数据质量摘要（V1.30.0，C-B1，可选）：各流 frames/drops/drop_rate/seq_gaps、clock_stalled_ms、control_frames、control_seq_gaps、barrier_miss、barrier_timeout、first_control_timeout、quality_flags；V1.30.0 修订（H2）含可选 edge_side（车端 E-B 链路质量回传）"
     }
   },
   "definitions": {
     "qualitySummary": {
       "type": "object",
+      "additionalProperties": false,
       "description": "数据质量摘要（V1.30.0，评估用于三态判定 data_quality）",
       "properties": {
         "streams": {
           "type": "object",
-          "description": "各流质量统计（键：lidar/rgb/depth/imu/ego_state）",
+          "description": "各流质量统计（键：lidar/rgb/depth/imu/ego_state；仅输出实际出现的流）",
           "additionalProperties": {
             "type": "object",
+            "additionalProperties": false,
             "properties": {
               "frames": {"type": "integer", "minimum": 0},
               "drops": {"type": "integer", "minimum": 0},
@@ -88,6 +90,50 @@
         "barrier_miss": {"type": "integer", "minimum": 0},
         "barrier_timeout": {"type": "boolean"},
         "first_control_timeout": {"type": "boolean"},
+        "edge_side": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "车端 E-B 链路质量回传（V1.30.0 修订 H2，可选）：来自 edge_control.quality / quality_flags，评估侧并入 data_quality 与 INVALID 判据；车端未回传时省略",
+          "properties": {
+            "recv": {
+              "type": "object",
+              "description": "车端各流接收/丢弃/跳号计数（键：lidar/rgb/depth/imu/ego_state）",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "recv": {"type": "integer", "minimum": 0},
+                  "drop": {"type": "integer", "minimum": 0},
+                  "seq_gaps": {"type": "integer", "minimum": 0}
+                }
+              }
+            },
+            "last_sim_ts": {
+              "type": ["number", "null"],
+              "minimum": 0,
+              "description": "车端最近缓存的仿真时钟（秒）"
+            },
+            "clock_stalled_ms": {"type": "number", "minimum": 0},
+            "quality_flags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "seq_gap",
+                  "stream_stalled",
+                  "clock_stalled",
+                  "clock_regressed",
+                  "control_starved",
+                  "barrier_miss",
+                  "calibration_mismatch",
+                  "first_control_timeout",
+                  "data_barrier_timeout"
+                ]
+              }
+            }
+          }
+        },
         "quality_flags": {
           "type": "array",
           "uniqueItems": true,
@@ -347,7 +393,6 @@
         "efficiency": {"avg_speed": 1.5},
         "comfort": {"max_acceleration": 0.8},
         "task": {"completion": 0.0},
-        "grade": "D",
         "passed": false,
         "verdict": "INVALID",
         "invalid_reasons": ["control_starved"],
@@ -363,6 +408,15 @@
           "barrier_miss": 0,
           "barrier_timeout": false,
           "first_control_timeout": false,
+          "edge_side": {
+            "recv": {
+              "lidar": {"recv": 0, "drop": 0, "seq_gaps": 0},
+              "ego_state": {"recv": 20, "drop": 0, "seq_gaps": 0}
+            },
+            "last_sim_ts": 15.5,
+            "clock_stalled_ms": 0.0,
+            "quality_flags": ["control_starved"]
+          },
           "quality_flags": ["control_starved"]
         }
       },

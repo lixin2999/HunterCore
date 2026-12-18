@@ -121,11 +121,16 @@ async def _register_node(
 
 def _preset_completed(carla: FakeCarlaClient, *, grade: str = "A") -> None:
     """预置终态进度/结果（FakeCarlaClient 固定 instance_id 查表）。"""
+    _preset_evaluation(carla, {"grade": grade, "score": 92.5})
+
+
+def _preset_evaluation(carla: FakeCarlaClient, evaluation: dict[str, Any]) -> None:
+    """预置终态 evaluation（V1.30.0 三态 verdict/invalid_reasons 透传用例共用）。"""
     body = {
         "status": "completed",
         "success": True,
-        "evaluation": {"grade": grade, "score": 92.5},
-        "success_criteria_result": {"passed": True},
+        "evaluation": dict(evaluation),
+        "success_criteria_result": {"passed": evaluation.get("verdict") != "INVALID"},
         "artifacts": {"eval_json": "minio://hunter-artifacts/eval.json"},
         "replay_bundle": {"manifest": "minio://hunter-artifacts/replay_manifest.json"},
     }
@@ -244,6 +249,70 @@ async def test_create_run_success_path(client: AsyncClient, scene_env: Any) -> N
         assert row["scene_config"]["map"]["map_id"] == meta["map_id"]
     assert len(state.topic_provisioner.ensured) == 3
     assert len(state.topic_provisioner.deleted) == 3
+
+
+async def test_create_run_verdict_invalid_passthrough(
+    client: AsyncClient, scene_env: Any
+) -> None:
+    """M5：INVALID + invalid_reasons 过滤去重落库透传；INVALID 时 grade 强制置空。"""
+    state = scene_env
+    suite, _ = await _make_suite(state, [("it-1", "test_case", "Town01")])
+    await _register_node(state, "node-a", capacity=2)
+    _preset_evaluation(
+        state.carla,
+        {
+            "grade": "D",
+            "score": 88.0,
+            "verdict": "INVALID",
+            "invalid_reasons": ["seq_gap", "seq_gap", "bogus", "clock_stalled"],
+        },
+    )
+
+    resp = await _post_run(client, suite.suite_id, {"name": "无效回归"})
+    assert resp.status_code == 202
+    run_id = UUID(_data(resp)["run_id"])
+    detail = _data(
+        await client.get(f"{SCENE_BASE}/suites/runs/{run_id}", headers=ADMIN_HEADERS)
+    )
+    assert detail["status"] == "COMPLETED"
+    item = detail["items"][0]
+    assert item["verdict"] == "INVALID"
+    assert item["invalid_reasons"] == ["seq_gap", "clock_stalled"]
+    assert item["grade"] is None
+    assert item["result"]["verdict"] == "INVALID"
+    assert item["result"]["invalid_reasons"] == ["seq_gap", "clock_stalled"]
+    # 原始 evaluation 摘要原样透传（不在平台侧改写仿真端产物）
+    assert item["result"]["evaluation"]["grade"] == "D"
+
+    row = state.suite_runs_repository.items[(run_id, "it-1")]
+    assert row.verdict == "INVALID"
+    assert list(row.invalid_reasons) == ["seq_gap", "clock_stalled"]
+    assert row.grade is None
+
+
+async def test_create_run_verdict_passed_keeps_grade(
+    client: AsyncClient, scene_env: Any
+) -> None:
+    """M5：PASSED 透传且保留 grade；无 invalid_reasons 时落库为空列表。"""
+    state = scene_env
+    suite, _ = await _make_suite(state, [("it-1", "test_case", "Town01")])
+    await _register_node(state, "node-a", capacity=2)
+    _preset_evaluation(
+        state.carla,
+        {"grade": "A", "score": 92.5, "verdict": "passed", "invalid_reasons": []},
+    )
+
+    resp = await _post_run(client, suite.suite_id, {"name": "通过回归"})
+    assert resp.status_code == 202
+    run_id = UUID(_data(resp)["run_id"])
+    detail = _data(
+        await client.get(f"{SCENE_BASE}/suites/runs/{run_id}", headers=ADMIN_HEADERS)
+    )
+    item = detail["items"][0]
+    assert item["verdict"] == "PASSED"
+    assert item["invalid_reasons"] == []
+    assert item["grade"] == "A"
+    assert item["result"]["verdict"] == "PASSED"
 
 
 async def test_create_run_item_ids_filter_and_unknown(client: AsyncClient, scene_env: Any) -> None:

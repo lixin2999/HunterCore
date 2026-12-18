@@ -1,5 +1,5 @@
 -- =====================================================================
--- HunterCore 测试集批量执行账本（scene-service 服务私有 schema，V1.29.0）
+-- HunterCore 测试集批量执行账本（scene-service 服务私有 schema，V1.29.0；V1.30.0 增 verdict/invalid_reasons）
 -- ---------------------------------------------------------------------
 -- 设计来源：SIL/VIL 统一闭环改进方案（测试集回归吞吐与确定性）：
 --   * POST /api/v1/scene/suites/{suite_id}/runs 创建批量执行：按 map_id 分组用例、
@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS scene_engine.suite_run_items (
     lease_deadline  TIMESTAMPTZ NULL,
     retry_count     INTEGER     NOT NULL DEFAULT 0,
     grade           TEXT        NULL,
+    verdict         TEXT        NULL,   -- 三态判定（V1.30.0）：PASSED/FAILED/INVALID（NULL=未产出；INVALID 时 grade 恒为 NULL）
+    invalid_reasons JSONB       NOT NULL DEFAULT '[]'::jsonb,  -- INVALID 原因（受控词表见接口规范 §7.1）
     result          JSONB       NOT NULL DEFAULT '{}'::jsonb,  -- eval 摘要 + 回放包/产物引用
     error_message   TEXT        NULL,
     create_time     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -77,7 +79,8 @@ CREATE TABLE IF NOT EXISTS scene_engine.suite_run_items (
     ),
     CONSTRAINT ck_suite_run_items_type CHECK (item_type IN ('test_case', 'concrete_scenario')),
     CONSTRAINT ck_suite_run_items_retry CHECK (retry_count >= 0 AND retry_count <= 10),
-    CONSTRAINT ck_suite_run_items_grade CHECK (grade IS NULL OR grade IN ('S', 'A', 'B', 'C', 'D'))
+    CONSTRAINT ck_suite_run_items_grade CHECK (grade IS NULL OR grade IN ('S', 'A', 'B', 'C', 'D')),
+    CONSTRAINT ck_suite_run_items_verdict CHECK (verdict IN ('PASSED', 'FAILED', 'INVALID'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_suite_run_items_phase
@@ -97,3 +100,24 @@ CREATE OR REPLACE TRIGGER trg_suite_runs_update_time
 CREATE OR REPLACE TRIGGER trg_suite_run_items_update_time
     BEFORE UPDATE ON scene_engine.suite_run_items
     FOR EACH ROW EXECUTE FUNCTION public.common_set_update_time();
+
+-- ========== 4. V1.30.0 增列迁移（幂等，供既有 V1.29.0 库重放；新库经上方 CREATE TABLE 已含） ==========
+--   * verdict：仿真端三态判定（PASSED/FAILED/INVALID，NULL=未产出）；
+--   * invalid_reasons：INVALID 原因数组（受控词表，默认空数组）。
+ALTER TABLE scene_engine.suite_run_items
+    ADD COLUMN IF NOT EXISTS verdict         TEXT  NULL,
+    ADD COLUMN IF NOT EXISTS invalid_reasons JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- PG 无 ADD CONSTRAINT IF NOT EXISTS：用 DO 块按 pg_constraint 幂等补约束
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'ck_suite_run_items_verdict'
+          AND conrelid = 'scene_engine.suite_run_items'::regclass
+    ) THEN
+        ALTER TABLE scene_engine.suite_run_items
+            ADD CONSTRAINT ck_suite_run_items_verdict
+            CHECK (verdict IN ('PASSED', 'FAILED', 'INVALID'));
+    END IF;
+END $$;

@@ -35,7 +35,13 @@ from hunter_common.exceptions import (
 from hunter_common.logging import get_logger
 
 from app.config import Settings
-from app.models.scene_engine import SuiteItem, SuiteRun, SuiteRunItem, SuiteRunPhase
+from app.models.scene_engine import (
+    SuiteItem,
+    SuiteRun,
+    SuiteRunItem,
+    SuiteRunPhase,
+    SuiteRunVerdict,
+)
 from app.repositories.carla import ACTIVE_STATUSES
 from app.repositories.engine import (
     ConcreteScenarioRepository,
@@ -66,6 +72,42 @@ POLL_INTERVAL_SECONDS = 0.5
 
 #: item 终态集合（run 计数器与收尾判定共用）
 _TERMINAL_PHASES = frozenset({SuiteRunPhase.COMPLETED, SuiteRunPhase.FAILED})
+
+#: V1.30.0 INVALID 原因受控词表（与 HUNTER仿真数据接口规范 §7.1 / carla_sensor_data.schema.json 一致）
+INVALID_REASONS: tuple[str, ...] = (
+    "seq_gap",
+    "stream_stalled",
+    "clock_stalled",
+    "clock_regressed",
+    "control_starved",
+    "barrier_miss",
+    "calibration_mismatch",
+    "first_control_timeout",
+    "data_barrier_timeout",
+)
+_VERDICT_VALUES = frozenset(item.value for item in SuiteRunVerdict)
+
+
+def _normalize_verdict(value: Any) -> str | None:
+    """归一化三态判定（仅接受白名单值，非法/缺失返回 None）。"""
+    if isinstance(value, SuiteRunVerdict):
+        return value.value
+    if isinstance(value, str):
+        upper = value.strip().upper()
+        if upper in _VERDICT_VALUES:
+            return upper
+    return None
+
+
+def _normalize_invalid_reasons(value: Any) -> list[str]:
+    """过滤为受控词表内的去重原因列表（保持输入顺序）。"""
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item in INVALID_REASONS and item not in out:
+            out.append(item)
+    return out
 
 
 def derive_seed(suite_id: UUID | str, case_key: str) -> int:
@@ -106,6 +148,8 @@ class _ItemState:
     lease_deadline: float | None = None
     retry_count: int = 0
     grade: str | None = None
+    verdict: str | None = None
+    invalid_reasons: list[str] = field(default_factory=list)
     result: dict[str, Any] = field(default_factory=dict)
     error_message: str | None = None
     next_attempt_at: float = 0.0
@@ -395,6 +439,8 @@ class SuiteRunnerService:
             instance_id=item.instance_id,
             retry_count=int(item.retry_count),
             grade=item.grade,
+            verdict=_normalize_verdict(item.verdict),
+            invalid_reasons=_normalize_invalid_reasons(item.invalid_reasons),
             result=dict(item.result or {}),
             error_message=item.error_message,
         )
@@ -585,11 +631,21 @@ class SuiteRunnerService:
         evaluation = data.get("evaluation") if isinstance(data.get("evaluation"), dict) else {}
         grade = evaluation.get("grade") or data.get("grade")
         grade = str(grade) if grade in ("S", "A", "B", "C", "D") else None
+        # V1.30.0（M5）：三态判定 + INVALID 原因透传（受控词表过滤去重；INVALID 不入等级统计）
+        verdict = _normalize_verdict(evaluation.get("verdict") or data.get("verdict"))
+        raw_reasons = evaluation.get("invalid_reasons")
+        if not isinstance(raw_reasons, list):
+            raw_reasons = data.get("invalid_reasons")
+        invalid_reasons = _normalize_invalid_reasons(raw_reasons)
+        if verdict == SuiteRunVerdict.INVALID.value:
+            grade = None
         platform_status = to_platform_status(status).value
         success = data.get("success")
         completed = platform_status == "succeeded" and success is not False
         state.phase = SuiteRunPhase.COMPLETED if completed else SuiteRunPhase.FAILED
         state.grade = grade
+        state.verdict = verdict
+        state.invalid_reasons = invalid_reasons
         state.result = {
             key: value
             for key, value in {
@@ -600,6 +656,8 @@ class SuiteRunnerService:
                 "success_criteria_result": data.get("success_criteria_result"),
                 "artifacts": data.get("artifacts"),
                 "replay_bundle": data.get("replay_bundle"),
+                "verdict": verdict,
+                "invalid_reasons": invalid_reasons,
             }.items()
             if value is not None
         }
@@ -667,6 +725,8 @@ class SuiteRunnerService:
             ),
             retry_count=state.retry_count,
             grade=state.grade,
+            verdict=state.verdict,
+            invalid_reasons=list(state.invalid_reasons),
             result=state.result,
             error_message=state.error_message,
         )

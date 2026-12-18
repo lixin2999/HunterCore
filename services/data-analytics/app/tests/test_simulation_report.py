@@ -89,7 +89,32 @@ def test_summarize_metrics_verdict_defaults_and_invalid_filter() -> None:
     assert invalid["passed"] is False
     assert invalid["data_quality"] == {"streams": {"lidar": {"frames": 10}}}
 
-    assert summarize_metrics({"verdict": "unknown"})["verdict"] is None
+    # M4：非法 verdict 不得静默降级为由 passed 反推 PASSED/FAILED → 告警并归 INVALID
+    assert summarize_metrics({"verdict": "unknown"})["verdict"] == "INVALID"
+    assert summarize_metrics({"verdict": "unknown", "success_criteria_result": {"passed": True}})[
+        "verdict"
+    ] == "INVALID"
+    # 缺失/空白 verdict 保持 None（旧二态兼容路径）
+    assert summarize_metrics({})["verdict"] is None
+    assert summarize_metrics({"verdict": None, "grade": "A"})["verdict"] is None
+
+
+def test_summarize_metrics_invalid_clears_grade_and_score() -> None:
+    """H5：INVALID 时即使 metrics 带 grade/score 也必须归一化为 None（规范 §7.2）。"""
+    summary = summarize_metrics(
+        {
+            "verdict": "INVALID",
+            "invalid_reasons": ["control_starved"],
+            "grade": "D",
+            "score": 42.5,
+            "success_criteria_result": {"passed": False},
+        }
+    )
+    assert summary["verdict"] == "INVALID"
+    assert summary["passed"] is False
+    assert summary["grade"] is None
+    assert summary["score"] is None
+    assert summary["invalid_reasons"] == ["control_starved"]
 
 
 def test_render_html_shows_verdict_and_invalid_reasons() -> None:
@@ -113,7 +138,7 @@ def test_render_html_shows_verdict_and_invalid_reasons() -> None:
 
 @pytest.mark.asyncio
 async def test_generate_invalid_verdict_skips_grade_and_keeps_reasons() -> None:
-    """V1.30.0：verdict=INVALID 不参与等级计算，并透传到 report/meta/pointer。"""
+    """V1.30.0/H5：grade="D" + verdict=INVALID 时报告/HTML/meta/pointer 均 grade=None。"""
     storage = FakeStorage()
     service = SimulationReportService(
         storage, ReportRepository(storage, prefix="reports"), pointer_key="eval/simulation/latest.json"
@@ -128,25 +153,33 @@ async def test_generate_invalid_verdict_skips_grade_and_keeps_reasons() -> None:
             "verdict": "INVALID",
             "invalid_reasons": ["control_starved", "not_a_reason"],
             "data_quality": {"control_frames": 0},
-            "score": 0,
+            "grade": "D",
+            "score": 88,
         },
         timestamp=1724035200.0,
     )
     assert result["verdict"] == "INVALID"
     assert result["invalid_reasons"] == ["control_starved"]
     assert result["grade"] is None
+    assert result["score"] is None
     report = storage.docs[result["object_key"]]
     assert report["verdict"] == "INVALID"
     assert report["invalid_reasons"] == ["control_starved"]
     assert report["data_quality"] == {"control_frames": 0}
     assert report["summary"]["passed"] is False
     assert report["summary"]["grade"] is None
+    assert report["summary"]["score"] is None
+    html_text = render_html(report).decode()
+    assert "verdict: INVALID" in html_text
+    assert "grade: None" in html_text
     meta = storage.docs[f"reports/scene_test/{result['report_id']}.json"]
     assert meta["verdict"] == "INVALID"
+    assert meta["summary"]["grade"] is None
     pointer = storage.docs["eval/simulation/latest.json"]
     assert pointer["verdict"] == "INVALID"
     assert pointer["invalid_reasons"] == ["control_starved"]
     assert pointer["grade"] is None
+    assert pointer["score"] is None
 
 
 @pytest.mark.asyncio

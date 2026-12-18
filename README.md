@@ -133,15 +133,17 @@ services/{service-name}/
 | 模块 | 服务 | 端口 | 网关路由前缀 |
 |------|------|------|--------------|
 | API 网关 | api-gateway | 8080 | 统一入口（全部 `/api/v1/**`，JWT 鉴权 + 五级限流） |
-| 场景生成 | scene-service | 8081 | `/api/v1/scene/**`（CRUD + 场景引擎：`/logical` `/generate` `/testcases` `/suites` `/semantics` 等；V1.29.0 新增测试集批量执行 `/suites/{id}/runs`） |
+| 场景生成 | scene-service | 8081 | `/api/v1/scene/**`（CRUD + 场景引擎：`/logical` `/generate` `/testcases` `/suites` `/semantics` 等；V1.29.0 新增测试集批量执行 `/suites/{id}/runs`；V1.30.1 suite run item 透传 `verdict`/`invalid_reasons`，INVALID 时 `grade` 置空） |
 | 数据采集 | data-collector | 8082 | `/api/v1/data/**` |
-| 数据分析 | data-analytics | 8083 | `/api/v1/analytics/**`（V1.30.0 报告支持三态 `verdict=INVALID` 与 `invalid_reasons`，INVALID 不计等级/通过率） |
+| 数据分析 | data-analytics | 8083 | `/api/v1/analytics/**`（V1.30.0 报告支持三态 `verdict=INVALID` 与 `invalid_reasons`；V1.30.1 非法 verdict 告警归 INVALID、INVALID 强制 `grade`/`score`=null、不计等级/通过率） |
 | OTA 管理 | ota-service | 8084 | `/api/v1/ota/**` |
 | 远程操控 | remote-control | 8085 | `/api/v1/remote/**`、`/ws/remote/**`（WebSocket） |
 | VIL 数据面转发 | vil-forwarder | 8090 | 内部服务（不经网关；消费 `telemetry_clean`，产出 `carla.{sim_id}.vil_state`；V1.29.0 透传 `safety` 段与 `calib_version`） |
 | 数据消费解析与处理 | ingest-platform | 8089 | 未入网关路由表（服务未纳入部署编排；REST 供内部查询/导出：`/api/v1/bags|clips|tasks|artifacts|datasets|agents|commands`，V1.20.0；审查 P0/P1 整改见 V1.20.1/V1.20.2，功能遗漏汇总剩余（§12.3 DLT replay）见 V1.20.3） |
 
 ## 快速开始
+
+> **版本要点（V1.30.1）**：设计审查整改补丁（三仓库 H1–H6/M1–M6/L1–L4 逐项修复的平台侧收口）——① **M5 `SuiteRunItem` 字段对齐**：`09_suite_runs.sql` 增列 `verdict`（`PASSED/FAILED/INVALID`，CHECK 约束，幂等迁移）与 `invalid_reasons`（JSONB 默认 `[]`），ORM/schemas/`suite_runner`/接口返回与 `enums.md`（`SuiteRunVerdict`）同步透传，INVALID 时 `grade` 强制置空；② **M4 门禁与报告加固**：`verify_data_layer.py` 收紧质量字段校验（`additionalProperties=false`、`schema_version` 枚举、`edge_side` 结构、INVALID example 不得带 grade）并新增「三态/质量词表契约一致」第 7b 项（**36 → 37 项**）；data-analytics 非法 verdict 告警并归 `INVALID`（不再静默按 `passed` 反推）；③ **H2 契约补 `edge_side`**：`carla_sensor_data.qualitySummary` 增可选 `edge_side` 承接车端 `edge_control.quality/quality_flags`；④ **H5/L1**：INVALID 时 `grade`/`score` 强制 null（与 `grade=null` 规则一致）、`edge_control` description 写明车端 `recv`/`drop`/`seq_gaps` 口径。配套 HunterSim 3.12.1（H1–H6/M1–M3 + H2 `edge_side`）与 HunterEdge V0.5.1（L2 `quality` 1Hz 节流 + L4 启动自检），详见 `release.md` V1.30.1。
 
 > **版本要点（V1.30.0）**：SIL/VIL 阶段 2 平台侧——① 契约新增质量字段：`carla_edge_control` 增可选 `quality`（各流 `recv/drop/seq_gaps`、`last_sim_ts`、`clock_stalled_ms`）与 `quality_flags`，`carla_edge_sensor` 增 `quality_flags`，`carla_sensor_data` 升 `schema_version=1.1.0`（兼容 1.0.0）并增顶层 `quality` 段；受控词表 9 词由 `verify_data_layer.py` 单一事实来源钉住；② 评估三态传输：`sim_metrics/sim_status` 与 `scene-engine.yaml` 的 `SuiteRunItem` 增 `verdict(PASSED/FAILED/INVALID)` 与 `invalid_reasons`，data-analytics 报告/sidecar/pointer/HTML 同步透传，`INVALID` 不计算等级且不计入通过率分母（`passed` 保留兼容）；配套 HunterSim 3.12.0（帧屏障 + INVALID）与 HunterEdge V0.5.0（`/clock` 中继 + `quality` 回传），变更与验证口径见 `release.md` V1.30.0。
 
@@ -501,7 +503,7 @@ python scripts/verify_test_layer.py
 | MinIO Bucket | 浏览器打开 `http://localhost:9001`（7 个 Bucket：hunter-raw-data / rosbag / video / ota-packages / reports / logs / scene-assets） |
 | Redis | `bash scripts/health-check.sh`（看 Redis 行。⚠ 开了 `requirepass`，裸 `redis-cli ping` 只会回 `NOAUTH`；直接取键值的完整命令见运维手册 §3.6） |
 | 共享库测试 | `pytest common/python/tests -q` |
-| 数据层契约校验 | `python scripts/verify_data_layer.py`（DDL ↔ ORM ↔ Alembic + Kafka Topic/JSON Schema + Redis Key + MinIO + Repository 专属方法双向一致 + 服务→Repository 白名单 + 写路径纪律声明，34 项） |
+| 数据层契约校验 | `python scripts/verify_data_layer.py`（DDL ↔ ORM ↔ Alembic + Kafka Topic/JSON Schema + Redis Key + MinIO + Repository 专属方法双向一致 + 服务→Repository 白名单 + 写路径纪律声明，37 项，含 V1.30.1 三态/质量词表一致） |
 | 存储契约单元测试 | `pytest common/python/tests/test_storage_contracts.py -q`（Redis Key / MinIO Bucket ↔ 服务声明 ↔ 初始化脚本，9 项） |
 | 接口契约校验 | `pytest services/api-gateway/app/tests/test_openapi_contract.py -q`（OpenAPI ↔ 实现 ↔ K8s 清单，29 项） |
 | 网关认证/限流/转发测试 | `pytest services/api-gateway -q`（登录/刷新轮换防重放/注销幂等/会话强依赖/限流维度/代理转发与熔断，66 项） |

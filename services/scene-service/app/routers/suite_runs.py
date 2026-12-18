@@ -73,6 +73,8 @@ def _item_data(row: SuiteRunItem) -> SuiteRunItemData:
         lease_deadline=row.lease_deadline,
         retry_count=int(row.retry_count),
         grade=row.grade,
+        verdict=_enum_value(row.verdict) if row.verdict is not None else None,
+        invalid_reasons=list(row.invalid_reasons or []),
         result=dict(row.result or {}),
         error_message=row.error_message,
         create_time=row.create_time,

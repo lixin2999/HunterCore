@@ -24,6 +24,7 @@ from app.models.scene_engine import (
     SuiteItemType,
     SuiteRunMode,
     SuiteRunPhase,
+    SuiteRunVerdict,
     SuiteStatus,
 )
 from app.models.scene_engine import TestCaseStatus as TestCaseStatusEnum
@@ -65,6 +66,7 @@ ENUM_CHECK_MAP: dict[tuple[str, str], type] = {
     ("suite_runs", "mode"): SuiteRunMode,
     ("suite_run_items", "phase"): SuiteRunPhase,
     ("suite_run_items", "item_type"): SuiteItemType,
+    ("suite_run_items", "verdict"): SuiteRunVerdict,
 }
 
 

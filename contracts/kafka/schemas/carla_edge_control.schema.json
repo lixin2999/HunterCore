@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_edge_control.schema.json",
   "title": "HunterCore 真 SIL 控制回传 carla.{sim_id}.edge_control",
-  "description": "真 SIL 控制面（V3.9.0 引入，V1.29.0 登记契约并绑定仿真时钟，V1.30.0 新增可选 quality/quality_flags/run_id）：HunterEdge sil_bridge_agent 将算法栈 /cmd_vel 回传 HunterSim EdgeLinkRuntime。{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；sim_ts/step_id 取自最近一帧 edge_sensor 的仿真时钟（V1.29.0），仿真端按 seq latest-wins 消费并叠加 sim-time 滞后看门狗。V1.30.0：quality 为车端链路质量快照（各流 recv/drop/seq_gaps、last_sim_ts、clock_stalled_ms），quality_flags 使用受控词表（HUNTER仿真数据接口规范 §7.1），run_id 透传套件运行 ID。消息 key = sim_id。",
+  "description": "真 SIL 控制面（V3.9.0 引入，V1.29.0 登记契约并绑定仿真时钟，V1.30.0 新增可选 quality/quality_flags/run_id）：HunterEdge sil_bridge_agent 将算法栈 /cmd_vel 回传 HunterSim EdgeLinkRuntime。{linear_x, angular_z, seq, wall_ts_ns, sim_ts, step_id}；sim_ts/step_id 取自最近一帧 edge_sensor 的仿真时钟（V1.29.0），仿真端按 seq latest-wins 消费并叠加 sim-time 滞后看门狗。V1.30.0：quality 为车端链路质量快照（各流 recv/drop/seq_gaps、last_sim_ts、clock_stalled_ms），quality_flags 使用受控词表（HUNTER仿真数据接口规范 §7.1），run_id 透传套件运行 ID。车端口径（L1）：`recv.<stream>.recv` 只计成功解码入缓存的帧；`drop` 含解码失败、空 payload 帧与限频节流丢弃（节流为车端预期行为，不套用 0.1% 丢帧率阈值；评估侧消费时按持续丢帧/停滞判 INVALID）；`seq_gaps` 按流计算（seq 单流单调递增）。消息 key = sim_id。",
   "type": "object",
   "additionalProperties": false,
   "required": ["linear_x", "angular_z", "seq", "wall_ts_ns"],
@@ -62,7 +62,7 @@
     "quality": {
       "type": "object",
       "additionalProperties": false,
-      "description": "车端链路质量快照（V1.30.0，E-B）：各流 recv/drop/seq_gaps、last_sim_ts、clock_stalled_ms",
+      "description": "车端链路质量快照（V1.30.0，E-B）：各流 recv/drop/seq_gaps、last_sim_ts、clock_stalled_ms；recv 只计成功解码帧，drop 含解码失败/空载荷/限频节流（车端预期节流，不套用 0.1% 阈值），seq_gaps 按流计算（L1）",
       "properties": {
         "recv": {
           "type": "object",

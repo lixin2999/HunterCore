@@ -9595,3 +9595,91 @@ C=(docker compose -f infra/deploy/docker-compose.yml --project-directory .)
 
 - 部署机升级后回填断流注入 → INVALID 报告实机读数（§6）。
 - 阶段 3 契约（C-C VIL 双模式、C-D 五层算法评价、C-G 数据源标识）另立项迭代。
+
+## V1.30.1（设计审查整改：契约/门禁/报告/scene-service 三态闭环修复 M4/M5/H2/H5/L1）
+
+Date：2026-12-17
+变更类型：问题修复（**需重建 `scene-service`、`data-analytics` 镜像并重新生成 K8s 契约 ConfigMap**；DDL 为幂等加列 `verdict`/`invalid_reasons`，存量库需重放 `09_suite_runs.sql` 或 `init-db.sh`）；配套 HunterSim 3.12.1 / HunterEdge V0.5.1 同轮整改
+
+### 1. 背景
+
+- 按《HUNTER 自动驾驶测试仿真系统设计审查与改进方案》逐项复核三仓库代码，共 6 High / 6 Medium / 4 Low。HunterCore 侧承担服务平台端整改：**M4**（门禁覆盖不足 + 非法 `verdict` 静默降级）、**M5**（`SuiteRunItem` 字段漂移：OpenAPI 已声明 `verdict`/`invalid_reasons`，DB 表与接口未落）、**H2**（车端回传 `quality` 无人消费 → 契约补 `edge_side`）、**H5**（INVALID 时 `grade` 未强制置空）、**L1**（车端 `recv`/`drop` 口径写入契约 description）。
+- 仿真端 H1/H2/H3/H4/H5/H6/M1/M2/M3 与车端 L2/L4 的配套改动见 HunterSim `release.md` V3.12.1、HunterEdge `release.md` V0.5.1；本版负责契约/门禁/报告/场景服务的消费侧对齐。
+
+### 2. 变更内容
+
+1. **契约 `carla_sensor_data.schema.json`**：
+   - `qualitySummary` 与 `qualitySummary.streams[*]` 增 `additionalProperties: false`（M4：杜绝未登记统计键静默通过校验）；`streams` description 明确「仅输出实际出现的流」（H3/H4 口径）。
+   - `qualitySummary` 新增可选 `edge_side`（H2）：`recv.{stream}.{recv,drop,seq_gaps}`、`last_sim_ts`、`clock_stalled_ms`、`quality_flags`（9 词受控词表），`additionalProperties: false`，承接车端 `edge_control.quality` / `quality_flags`，供评估侧并入 `data_quality` 与 INVALID 判据。
+   - `examples` 中 INVALID 样例删除 `"grade": "D"` 并补 `edge_side` 示例（H5：规范 §7.2 INVALID 不参与等级计算）。
+2. **契约 `carla_edge_control.schema.json`**：顶层 description 与 `quality` description 写明车端口径（L1）：`recv` 仅计成功解码入缓存的帧；`drop` 含解码失败、空 payload 与限频节流（限频为车端预期行为，不套 0.1% 丢帧率阈值）；`seq_gaps` 按流统计。
+3. **DDL `09_suite_runs.sql`（M5）**：`scene_engine.suite_run_items` 增列 `verdict TEXT NULL`、`invalid_reasons JSONB NOT NULL DEFAULT '[]'::jsonb`，增约束 `ck_suite_run_items_verdict CHECK (verdict IN ('PASSED','FAILED','INVALID'))`；文件末尾追加幂等迁移（`ADD COLUMN IF NOT EXISTS` + `pg_constraint` 存在性判断的 DO 块，供 V1.29.0 存量库重放）。`scripts/init-db.sh` 3e 段注释同步「V1.29.0/V1.30.0 增列 verdict/invalid_reasons 迁移，全幂等」。
+4. **枚举契约 `contracts/database/enums.md`**：增 `SuiteRunVerdict`（`PASSED/FAILED/INVALID`，NULL=未产出）；补 INVALID 时 `grade` 强制 NULL 及 `invalid_reasons` 复用 `EXPECTED_QUALITY_FLAGS` 九词说明。
+5. **scene-service（M5）**：
+   - `app/models/scene_engine.py`：增 `SuiteRunVerdict` 枚举；`SuiteRunItem` 增 `verdict`（`StrEnumType`，可空）与 `invalid_reasons`（JSONB，服务端默认 `'[]'::jsonb`）列映射及 CHECK 约束。
+   - `app/schemas/engine.py` `SuiteRunItemData` 增 `verdict`/`invalid_reasons`；`app/routers/suite_runs.py` `_item_data` 返回透传。
+   - `app/services/suite_runner.py`：增 `INVALID_REASONS` 九词常量与 `_normalize_verdict`/`_normalize_invalid_reasons`；回填结果时从 `evaluation`/结果数据提取 `verdict` 与 `invalid_reasons`（受控词表过滤去重），`verdict=INVALID` 时 `grade` 置 `None`，并写入 `result` JSON 与落库列。
+6. **data-analytics（M4/H5）**：`app/services/simulation.py`：
+   - `_normalize_verdict`：缺失/空串返回 `None`（旧二态兼容）；非空非法值打 `simulation_report_invalid_verdict` 告警并归 `INVALID`（不再静默回退按 `passed` 反推 PASSED/FAILED，避免无效数据进入通过率分母）。
+   - `summarize_metrics` 与 `generate`：`verdict=INVALID` 时强制 `passed=False`、`grade=None`、`score=None`（规范 §7.2：INVALID 不参与等级/分数统计）。
+7. **门禁 `scripts/verify_data_layer.py`（M4）**：
+   - `_check_carla_quality_contract` 增校验：`schema_version` enum 必须为 `["1.1.0", "1.0.0"]`、顶层 `quality` 必须 `$ref #/definitions/qualitySummary`、`qualitySummary`/`streams[*]`/`edge_side`/`edge_side.recv[*]` 必须 `additionalProperties=false` 且字段齐备、`edge_side.quality_flags` 与 9 词一致、`examples` 中 `verdict=INVALID` 不得携带 `grade`；`carla_edge_control.quality` 增 `additionalProperties=false` 与字段齐备/词表校验。
+   - 新增 `check_quality_verdict_contracts()`（校验项 7b）：`scene-engine.yaml` `SuiteRunItem.verdict`（nullable + 三态枚举）、`invalid_reasons`（9 词）、`grade`（nullable）↔ `EXPECTED_QUALITY_FLAGS` ↔ data-analytics `VERDICTS`/`INVALID_REASONS` 与 scene-service `INVALID_REASONS` 顶层常量（AST 解析）逐项一致。
+   - 门禁总数 **36 → 37 项**（新增「三态/质量词表契约一致」一项，其余项数不变）。
+8. **测试**：scene-service `test_suite_runs.py` 增三态透传/INVALID 清空 grade/词表过滤用例，`test_scene_engine_ddl.py` 与 `fakes_engine.py` 补 `verdict`/`invalid_reasons` 列映射；data-analytics `test_simulation_report.py` 增非法 verdict 告警归 INVALID、INVALID 清空 grade/score 用例。
+
+### 3. 兼容性
+
+- **新字段/新列均向后兼容**：`edge_side` 为可选键；`suite_run_items.verdict` 默认 NULL、`invalid_reasons` 默认 `'[]'::jsonb`；`SuiteRunItemData.verdict` 可空、`invalid_reasons` 缺省空列表；旧调用方不传/不读这些字段行为不变。
+- **`additionalProperties: false` 收紧**（M4）：`qualitySummary`、`streams[*]`、`edge_side`、`quality` 仅允许契约已登记字段——V1.30.0 生产端（HunterSim 3.12.0）与 HunterEdge V0.5.0 `quality` 均只写契约内键，不受影响；未来新增统计键须先改契约。
+- **非法 verdict 归类变化**（M4）：此前拼写错误/非白名单的 `verdict` 被当作缺失、由 `passed` 反推 `PASSED/FAILED`；V1.30.1 起告警并归 `INVALID`（不进通过率分母、`grade=null`）。若存量报告由错误 verdict 推导而来，重算后结论会变 INVALID。
+- **门禁项数 36 → 37**：CI/看板若硬编码「36 项」需同步为 37；`EXPECTED_QUALITY_FLAGS` 九词本身未变。
+- **DDL**：`09_suite_runs.sql` 幂等（新库 `CREATE TABLE` 已含列与约束；旧库由文件末尾迁移补列/补约束），重复执行安全。
+
+### 4. 验证（本门禁实跑，Python 3.12 `.venv`）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（exit=0，含新增 7b） |
+| Infra 契约校验 | `python scripts/verify_infra.py` | **全部校验通过**（exit=0） |
+| scene-service 全量单测 | `pytest services/scene-service/app/tests -q` | **556 passed** |
+| data-analytics 全量单测 | `pytest services/data-analytics/app/tests -q` | **129 passed** |
+| ruff | `ruff check scripts/verify_data_layer.py services/data-analytics/app/services/simulation.py services/data-analytics/app/tests/test_simulation_report.py services/scene-service/app/{models/scene_engine.py,routers/suite_runs.py,schemas/engine.py,services/suite_runner.py}` + 对应 tests | **All checks passed** |
+
+### 5. 部署与生效
+
+> 在部署机 `/opt/HunterCore` 执行；`restart` 不会重读代码，必须用 `up -d --build` 重建容器。
+
+```bash
+cd /opt/HunterCore
+C=(docker compose -f infra/deploy/docker-compose.yml --project-directory .)
+
+# ① 重建 scene-service 与 data-analytics 镜像并重建容器
+"${C[@]}" up -d --build scene-service data-analytics
+
+# ② 重放 suite_runs DDL（幂等补列/补约束；可直接跑 init-db.sh 或单文件）
+sudo bash scripts/init-db.sh
+# 或：docker exec -i hunter-postgres psql -U hunter -d hunter_core -v ON_ERROR_STOP=1 < contracts/database/ddl/09_suite_runs.sql
+```
+
+- K8s 形态：`python3 scripts/generate_contracts_configmap.py` 重新生成契约 ConfigMap 并 apply，再滚动更新 scene-service/data-analytics。
+- 生效判据：`GET /api/v1/scene/suites/runs/{run_id}` 的 `items[]` 出现 `verdict`/`invalid_reasons`（INVALID 条目 `grade=null` 且 `invalid_reasons` 仅含九词）；`verdict=INVALID` 报告 `summary.grade=null`/`summary.score=null`；`python scripts/verify_data_layer.py` 输出 37 项通过。
+- 三端配套：HunterSim 3.12.1（H1–H6/M1–M3 + H2 `edge_side` 输出）、HunterEdge V0.5.1（L2 `quality` 1Hz 节流 + L4 启动自检）同轮升级形成完整质量闭环；仅升级 HunterCore 时存量行为兼容。
+
+### 6. 风险
+
+- `additionalProperties: false` 收紧后，任何绕过契约新增的统计键会被 Kafka 校验判非法（进 DLQ）；新增字段必须先改 `contracts/kafka/schemas/*.schema.json` 并过 `verify_data_layer.py`。
+- 非法 verdict 归 INVALID 会改变既有脏数据报告结论（见 §3）；如现场存在历史 `verdict` 拼写错误，重算前建议先抽查。
+- `suite_run_items` 增列/补约束迁移在多个 `init-db.sh` 并发执行时存在极小窗口竞争（依赖 `ADD COLUMN IF NOT EXISTS` 原子性 + DO 块查 `pg_constraint`），属存量迁移同策略；建议按 `docs/deployment.md` 单点执行初始化。
+- scene-service 写入 `verdict` 依赖仿真端回传 `evaluation.verdict`/`data.verdict`；旧仿真端（≤3.12.0）不返回时 `verdict` 为 NULL（与 V1.30.0 前行为一致）。
+
+### 7. 回滚
+
+- 代码回滚：还原本条变更并重建 `scene-service`、`data-analytics` 镜像；K8s 重新生成契约 ConfigMap。
+- DDL 无需回滚：新增列 `verdict`（可空）、`invalid_reasons`（有默认值）与 `ck_suite_run_items_verdict` 对旧代码无影响；如需彻底清理，先确认无代码读这两列再 `ALTER TABLE ... DROP COLUMN / DROP CONSTRAINT`。
+- 契约回滚顺序：若 HunterSim 3.12.1 已输出 `quality.edge_side`，先回滚仿真端版本再回滚 `carla_sensor_data.schema.json`（旧 schema 下 `additionalProperties: false` 会拒收 `edge_side`）。
+
+### 8. 待办
+
+- 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数。
+- 阶段 3 契约（C-C VIL 双模式、C-D 五层算法评价、C-G 数据源标识）另立项迭代。

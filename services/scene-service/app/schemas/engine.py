@@ -761,6 +761,8 @@ class SuiteRunItemData(BaseModel):
     lease_deadline: datetime | None = None
     retry_count: int = 0
     grade: str | None = None
+    verdict: str | None = None
+    invalid_reasons: list[str] = Field(default_factory=list)
     result: dict[str, Any] = Field(default_factory=dict)
     error_message: str | None = None
     create_time: datetime | None = None

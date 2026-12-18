@@ -177,10 +177,14 @@ GB/T 47025—2026 覆盖面；六大分类 basic / interactive / environment / c
 |------|------|--------|
 | `SuiteRunPhase` | `IDLE` / `PREPARING` / `RUNNING` / `PAUSED` / `DEGRADED` / `CLEANUP` / `ERROR` / `COMPLETED` / `FAILED` | `suite_runs.status` / `suite_run_items.phase` |
 | `SuiteRunMode` | `sil` / `vil` | `suite_runs.mode` |
+| `SuiteRunVerdict` | `PASSED` / `FAILED` / `INVALID`（V1.30.0 增列，NULL = 未产出） | `suite_run_items.verdict` |
 
 > 状态机语义（替代粗粒度 is busy 阻塞）：`IDLE → PREPARING`（选点/排队，busy 指数退避重排队）
 > `→ RUNNING`（租约心跳续租）`→ COMPLETED/FAILED`；`PAUSED/DEGRADED` 为运行中降级态；
 > 租约 deadline 超时或失败/超时收尾走 `CLEANUP`（幂等清理）；不可恢复错误走 `ERROR`。
 > `suite_run_items.seed` = hash(suite_id + case_key) 确定性派生（同用例同种子，可复现）；
-> `grade` 取值 `S/A/B/C/D`（与仿真端评估等级一致，NULL = 未产出）。
+> `grade` 取值 `S/A/B/C/D`（与仿真端评估等级一致，NULL = 未产出）；
+> V1.30.0 起 `verdict=INVALID` 时 `grade` 强制为 NULL（INVALID 不入等级/通过率统计，规范 §7.2）。
+> `suite_run_items.invalid_reasons`（`JSONB NOT NULL DEFAULT '[]'`，V1.30.0 增列）取值复用
+> 仿真链路质量受控词表 `EXPECTED_QUALITY_FLAGS`（§7.1 九词，与 `scripts/verify_data_layer.py` 一致）。
 

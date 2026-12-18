@@ -1220,6 +1220,62 @@ def _check_carla_quality_contract(name: str, schema: dict[str, Any]) -> None:
         flags_node = ((defs.get("qualitySummary") or {}).get("properties") or {}).get("quality_flags", {})
         if _enum_values((flags_node or {}).get("items")) != expected:
             fail(f"{name}: qualitySummary.quality_flags 词表与受控词表不一致")
+        # M4：schema_version enum / 顶层 quality 引用 / qualitySummary 封闭对象 / edge_side（H2）
+        version_enum = _enum_values(props.get("schema_version"))
+        if set(version_enum) != {"1.1.0", "1.0.0"}:
+            fail(f"{name}: schema_version enum 必须为 [\"1.1.0\", \"1.0.0\"] -> {version_enum}")
+        quality_prop = props.get("quality")
+        if (
+            not isinstance(quality_prop, dict)
+            or quality_prop.get("$ref") != "#/definitions/qualitySummary"
+        ):
+            fail(f"{name}: 顶层 quality 必须引用 #/definitions/qualitySummary")
+        summary_def = defs.get("qualitySummary")
+        if not isinstance(summary_def, dict):
+            fail(f"{name}: 缺少 definitions.qualitySummary")
+            summary_def = {}
+        if summary_def.get("additionalProperties") is not False:
+            fail(f"{name}: qualitySummary 必须 additionalProperties=false（M4）")
+        summary_props = summary_def.get("properties") or {}
+        stream_item = (summary_props.get("streams") or {}).get("additionalProperties")
+        if not isinstance(stream_item, dict) or stream_item.get("additionalProperties") is not False:
+            fail(f"{name}: qualitySummary.streams[*] 必须 additionalProperties=false（M4）")
+        edge_side = summary_props.get("edge_side")
+        if not isinstance(edge_side, dict):
+            fail(f"{name}: qualitySummary 缺少 edge_side（H2 车端质量回传）")
+        else:
+            if edge_side.get("additionalProperties") is not False:
+                fail(f"{name}: qualitySummary.edge_side 必须 additionalProperties=false")
+            edge_props = edge_side.get("properties") or {}
+            missing_edge = [
+                key
+                for key in ("recv", "last_sim_ts", "clock_stalled_ms", "quality_flags")
+                if key not in edge_props
+            ]
+            if missing_edge:
+                fail(f"{name}: qualitySummary.edge_side 缺少 {missing_edge}")
+            if _enum_values((edge_props.get("quality_flags") or {}).get("items")) != expected:
+                fail(f"{name}: qualitySummary.edge_side.quality_flags 词表与受控词表不一致")
+            recv_item = (edge_props.get("recv") or {}).get("additionalProperties")
+            if (
+                not isinstance(recv_item, dict)
+                or recv_item.get("additionalProperties") is not False
+            ):
+                fail(f"{name}: qualitySummary.edge_side.recv[*] 必须 additionalProperties=false")
+            else:
+                recv_props = recv_item.get("properties") or {}
+                missing_recv = [
+                    key for key in ("recv", "drop", "seq_gaps") if key not in recv_props
+                ]
+                if missing_recv:
+                    fail(f"{name}: qualitySummary.edge_side.recv[*] 缺少 {missing_recv}")
+        # H5：examples 中 verdict=INVALID 不得携带 grade（规范 §7.2：INVALID 时 grade=null）
+        for index, example in enumerate(schema.get("examples") or []):
+            if not isinstance(example, dict) or example.get("type") != "sim_metrics":
+                continue
+            payload = example.get("payload") if isinstance(example.get("payload"), dict) else {}
+            if payload.get("verdict") == "INVALID" and payload.get("grade") is not None:
+                fail(f"{name}: examples[{index}] verdict=INVALID 不得携带 grade（规范 §7.2）")
         for branch in schema.get("allOf", []):
             if not isinstance(branch, dict):
                 continue
@@ -1249,8 +1305,141 @@ def _check_carla_quality_contract(name: str, schema: dict[str, Any]) -> None:
         quality = props.get("quality")
         if not isinstance(quality, dict):
             fail(f"{name}: 缺少 quality 对象（V1.30.0 车端链路质量快照）")
-        elif not isinstance((quality.get("properties") or {}).get("recv"), dict):
-            fail(f"{name}: quality 缺少 recv 字段")
+        else:
+            if quality.get("additionalProperties") is not False:
+                fail(f"{name}: quality 必须 additionalProperties=false（M4）")
+            quality_props = quality.get("properties") or {}
+            if not isinstance(quality_props.get("recv"), dict):
+                fail(f"{name}: quality 缺少 recv 字段")
+            missing_quality = [
+                key for key in ("last_sim_ts", "clock_stalled_ms") if key not in quality_props
+            ]
+            if missing_quality:
+                fail(f"{name}: quality 缺少 {missing_quality}")
+            recv_item = (quality_props.get("recv") or {}).get("additionalProperties")
+            if (
+                not isinstance(recv_item, dict)
+                or recv_item.get("additionalProperties") is not False
+            ):
+                fail(f"{name}: quality.recv[*] 必须 additionalProperties=false")
+            elif [
+                key
+                for key in ("recv", "drop", "seq_gaps")
+                if key not in (recv_item.get("properties") or {})
+            ]:
+                fail(f"{name}: quality.recv[*] 缺少 recv/drop/seq_gaps 字段")
+
+
+def _literal_string_set(path: Path, name: str) -> set[str] | None:
+    """解析 Python 模块顶层常量（set/frozenset/tuple/list 字面量）为字符串集合。"""
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return None
+    for node in tree.body:
+        value: ast.expr | None
+        if isinstance(node, ast.AnnAssign):
+            if not (isinstance(node.target, ast.Name) and node.target.id == name):
+                continue
+            value = node.value
+        elif isinstance(node, ast.Assign):
+            if not any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+                continue
+            value = node.value
+        else:
+            continue
+        if value is None:
+            return None
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id in {"frozenset", "set", "tuple", "list"}
+            and value.args
+        ):
+            value = value.args[0]
+        try:
+            literal = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return None
+        if isinstance(literal, (set, frozenset, tuple, list)):
+            return {str(item) for item in literal}
+        return None
+    return None
+
+
+def check_quality_verdict_contracts() -> None:
+    """校验 7b（V1.30.0 修订 M4）：三态 verdict / invalid_reasons 词表跨契约一致。
+
+    锁定：`contracts/openapi/scene-engine.yaml` 的 SuiteRunItem.verdict /
+    invalid_reasons / grade(nullable) ⇔ `EXPECTED_QUALITY_FLAGS`；
+    data-analytics `simulation.py` 与 scene-service `suite_runner.py` 的
+    INVALID_REASONS 词表与契约一致（防止静默漂移）。
+    """
+    expected = list(EXPECTED_QUALITY_FLAGS)
+    before = len(failures)
+
+    contract_path = SERVICE_CONTRACT_DIR / "scene-engine.yaml"
+    try:
+        contract = load_yaml(contract_path)
+    except (OSError, ValueError) as exc:
+        fail(f"scene-engine.yaml 读取失败 -> {exc}")
+        contract = {}
+    schemas = ((contract.get("components") or {}).get("schemas")) or {}
+    item = schemas.get("SuiteRunItem")
+    if not isinstance(item, dict):
+        fail("scene-engine.yaml 缺少 components.schemas.SuiteRunItem")
+    else:
+        item_props = item.get("properties") or {}
+        verdict = item_props.get("verdict")
+        if not isinstance(verdict, dict):
+            fail("scene-engine.yaml SuiteRunItem 缺少 verdict（M5）")
+        else:
+            if verdict.get("nullable") is not True:
+                fail("scene-engine.yaml SuiteRunItem.verdict 必须 nullable=true（未产出 = null）")
+            verdict_enum = _enum_values(verdict)
+            if sorted(verdict_enum) != ["FAILED", "INVALID", "PASSED"]:
+                fail(
+                    "scene-engine.yaml SuiteRunItem.verdict 取值域必须为 PASSED/FAILED/INVALID"
+                    f" -> {verdict_enum}"
+                )
+        reasons = item_props.get("invalid_reasons")
+        if not isinstance(reasons, dict):
+            fail("scene-engine.yaml SuiteRunItem 缺少 invalid_reasons（M5）")
+        elif _enum_values(reasons.get("items") or {}) != expected:
+            fail("scene-engine.yaml SuiteRunItem.invalid_reasons 词表与受控词表不一致")
+        grade = item_props.get("grade")
+        if not isinstance(grade, dict) or grade.get("nullable") is not True:
+            fail("scene-engine.yaml SuiteRunItem.grade 必须 nullable=true（INVALID 时 null）")
+
+    # 服务侧受控词表常量 ↔ 契约
+    service_constants = (
+        ("services/data-analytics/app/services/simulation.py", "VERDICTS"),
+        (
+            "services/data-analytics/app/services/simulation.py",
+            "INVALID_REASONS",
+        ),
+        ("services/scene-service/app/services/suite_runner.py", "INVALID_REASONS"),
+    )
+    for rel_path, const_name in service_constants:
+        path = ROOT / rel_path
+        values = _literal_string_set(path, const_name)
+        if values is None:
+            fail(f"{rel_path}: 无法解析顶层常量 {const_name}")
+            continue
+        if const_name == "VERDICTS" and values != {"PASSED", "FAILED", "INVALID"}:
+            fail(f"{rel_path}: VERDICTS 与三态取值域不一致 -> {sorted(values)}")
+        if const_name == "INVALID_REASONS" and sorted(values) != sorted(expected):
+            fail(
+                f"{rel_path}: INVALID_REASONS 与受控词表不一致 "
+                f"仅代码={sorted(values - set(expected))} 仅契约={sorted(set(expected) - values)}"
+            )
+    if len(failures) == before:
+        ok(
+            "三态/质量词表契约一致（scene-engine.yaml SuiteRunItem.verdict/invalid_reasons/grade ↔ "
+            "EXPECTED_QUALITY_FLAGS ↔ data-analytics/scene-service 常量）"
+        )
 
 
 def check_json_schemas() -> None:
@@ -1646,6 +1835,7 @@ def main() -> int:
     check_write_path_and_window_contract()
     check_kafka_topics()
     check_json_schemas()
+    check_quality_verdict_contracts()
     check_consumer_groups()
     check_redis_keys()
     check_object_storage()

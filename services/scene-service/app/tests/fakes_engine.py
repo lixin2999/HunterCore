@@ -538,6 +538,8 @@ class InMemorySuiteRunRepository:
             payload.setdefault("phase", SuiteRunPhase.IDLE)
             payload.setdefault("map_id", "")
             payload.setdefault("retry_count", 0)
+            payload.setdefault("verdict", None)
+            payload.setdefault("invalid_reasons", [])
             payload.setdefault("result", {})
             payload.setdefault("create_time", _now())
             payload.setdefault("update_time", _now())

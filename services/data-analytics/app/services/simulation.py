@@ -54,12 +54,19 @@ INVALID_REASONS = frozenset(
 
 
 def _normalize_verdict(value: Any) -> str | None:
-    """归一化三态取值；非法/缺失返回 None。"""
+    """归一化三态取值：缺失返回 None（旧二态兼容）；非法值告警并归 INVALID（M4）。
+
+    非法 verdict 不得静默降级为由 passed 反推 PASSED/FAILED 进通过率分母，
+    统一记警告并归 INVALID（不计入 pass_rate、grade=null）。
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
     if isinstance(value, str):
         upper = value.strip().upper()
         if upper in VERDICTS:
             return upper
-    return None
+    logger.warning("simulation_report_invalid_verdict", verdict=str(value)[:32])
+    return "INVALID"
 
 
 def _normalize_invalid_reasons(value: Any) -> list[str]:
@@ -169,6 +176,9 @@ def summarize_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
             summary["verdict"] = "FAILED"
     if summary["verdict"] == "INVALID":
         summary["passed"] = False
+        # H5（规范 §7.2）：INVALID 不入等级/分数统计，grade 必须为 null
+        summary["grade"] = None
+        summary["score"] = None
     return summary
 
 
@@ -310,6 +320,8 @@ class SimulationReportService:
         if summary["verdict"] == "INVALID":
             # V1.30.0：INVALID 单独计数且不计入通过率/等级统计（不因 passed=False 推 D）
             summary["passed"] = False
+            summary["grade"] = None
+            summary["score"] = None
         elif not summary.get("grade"):
             summary["grade"] = compute_grade(
                 score=summary.get("score"),

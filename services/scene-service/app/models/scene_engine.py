@@ -182,6 +182,14 @@ class SuiteRunMode(StrEnum):
     VIL = "vil"
 
 
+class SuiteRunVerdict(StrEnum):
+    """仿真端评估三态判定（V1.30.0，C-B2；INVALID 不入等级/通过率统计）。"""
+
+    PASSED = "PASSED"
+    FAILED = "FAILED"
+    INVALID = "INVALID"
+
+
 # =====================================================================
 # 1. 逻辑场景
 # =====================================================================
@@ -626,6 +634,9 @@ class SuiteRunItem(Base):
         CheckConstraint(
             "grade IS NULL OR grade IN ('S', 'A', 'B', 'C', 'D')", name="ck_suite_run_items_grade"
         ),
+        CheckConstraint(
+            "verdict IN ('PASSED', 'FAILED', 'INVALID')", name="ck_suite_run_items_verdict"
+        ),
         Index("idx_suite_run_items_phase", "run_id", "phase"),
         Index("idx_suite_run_items_node", "node_id"),
         Index("idx_suite_run_items_instance", "instance_id"),
@@ -647,6 +658,12 @@ class SuiteRunItem(Base):
     lease_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     grade: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verdict: Mapped[SuiteRunVerdict | None] = mapped_column(
+        StrEnumType(SuiteRunVerdict), nullable=True
+    )
+    invalid_reasons: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
     result: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
@@ -696,6 +713,7 @@ __all__ = [
     "SuiteRunItem",
     "SuiteRunMode",
     "SuiteRunPhase",
+    "SuiteRunVerdict",
     "SuiteStatus",
     "TestCase",
     "TestCaseStatus",
