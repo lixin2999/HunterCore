@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://hunter-core.local/contracts/kafka/schemas/carla_edge_sensor.schema.json",
   "title": "HunterCore 真 SIL 传感器馈送 carla.{sim_id}.edge_sensor",
-  "description": "真 SIL 数据面（V3.9.0 引入，V1.29.0 登记契约，V1.30.0 新增可选 quality_flags）：HunterSim EdgeLinkRuntime 按 sim_id 隔离发布传感器帧与自车状态，HunterEdge sil_bridge_agent 消费后注入真实 ROS 2 输入话题。信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；sim_ts 为 CARLA 仿真时间（单一时钟源），wall_ts_ns 为墙钟纳秒（仅链路诊断）。meta.phase=boot 帧携带会话初始化（initial_pose/streams/watchdog_ms/run_id/calib_version/seed）。V1.30.0：quality_flags 为链路质量标记（受控词表见 HUNTER仿真数据接口规范 §7.1）。消息 key = sim_id。仅 SIL 联调启用，实车严禁。",
+  "description": "真 SIL 数据面（V3.9.0 引入，V1.29.0 登记契约，V1.30.0 新增可选 quality_flags，V1.30.4 新增 boot 帧 meta.waypoints）：HunterSim EdgeLinkRuntime 按 sim_id 隔离发布传感器帧与自车状态，HunterEdge sil_bridge_agent 消费后注入真实 ROS 2 输入话题。信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；sim_ts 为 CARLA 仿真时间（单一时钟源），wall_ts_ns 为墙钟纳秒（仅链路诊断）。meta.phase=boot 帧携带会话初始化（initial_pose/streams/watchdog_ms/run_id/calib_version/seed；V1.30.4 追加 waypoints：沿 ego 实际出生车道链生成的 SIL 航点，CARLA 原始系）。V1.30.0：quality_flags 为链路质量标记（受控词表见 HUNTER仿真数据接口规范 §7.1）。消息 key = sim_id。仅 SIL 联调启用，实车严禁。",
   "type": "object",
   "additionalProperties": false,
   "required": ["stream", "sim_ts", "wall_ts_ns", "seq", "meta", "payload_b64"],
@@ -29,7 +29,7 @@
     },
     "meta": {
       "type": "object",
-      "description": "帧元数据：{phase, sim_id, scene_id, map_id}；boot 帧追加 initial_pose/streams/watchdog_ms/run_id/calib_version/seed（V1.29.0）",
+      "description": "帧元数据：{phase, sim_id, scene_id, map_id}；boot 帧追加 initial_pose/streams/watchdog_ms/run_id/calib_version/seed（V1.29.0）、waypoints（V1.30.4）",
       "properties": {
         "phase": {"type": "string", "enum": ["boot", "run", "stop"]},
         "sim_id": {"type": "string", "maxLength": 64},
@@ -41,7 +41,23 @@
         "step_id": {"type": "integer", "minimum": 0},
         "watchdog_ms": {"type": "integer", "minimum": 50},
         "initial_pose": {"type": "object"},
-        "streams": {"type": "object"}
+        "streams": {"type": "object"},
+        "waypoints": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "boot 帧可选（HunterSim V3.12.4 / HunterCore V1.30.4）：沿 ego 实际出生车道链生成的 SIL 航点（CARLA 原始系：x/y/z 米、yaw 弧度），车端 sil_bridge 翻到 ROS 系写活动航点文件；缺省时车端回退静态 sil_waypoints_<map>.yaml。约束：首点距 ego 出生位姿 >0.30m，相邻间距 ≥2m",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "yaw"],
+            "properties": {
+              "x": {"type": "number"},
+              "y": {"type": "number"},
+              "z": {"type": "number", "default": 0.0},
+              "yaw": {"type": "number", "description": "车道朝向（弧度，CARLA 系）"}
+            }
+          }
+        }
       }
     },
     "payload_b64": {
@@ -92,7 +108,11 @@
         "seed": 20261023,
         "watchdog_ms": 500,
         "initial_pose": {"x": 100.5, "y": 50.2, "z": 0.3, "yaw": 1.5708},
-        "streams": {"rgb_fps": 10, "lidar_fps": 10, "imu_fps": 50, "ego_state_fps": 50}
+        "streams": {"rgb_fps": 10, "lidar_fps": 10, "imu_fps": 50, "ego_state_fps": 50},
+        "waypoints": [
+          {"x": 100.5, "y": 70.2, "z": 0.3, "yaw": 1.5708},
+          {"x": 100.5, "y": 90.2, "z": 0.3, "yaw": 1.5708}
+        ]
       },
       "payload_b64": ""
     },

@@ -374,6 +374,10 @@ carla_topics:
       真 SIL 传感器馈送（仿真→车端算法栈）：信封 {stream, sim_ts, wall_ts_ns, seq, meta, payload_b64}；
       meta 携带 phase/sim_id/scene_id/map_id，boot 帧追加 initial_pose/streams/watchdog_ms/
       run_id/calib_version/seed（V1.29.0 统一时钟与确定性契约）。
+      V1.30.4 新增 boot 帧可选 meta.waypoints（≤32 点，CARLA 原始系 {x,y,z,yaw}）：
+      由 HunterSim 沿 ego 实际出生车道链生成下发，HunterEdge sil_bridge_agent 翻到
+      ROS 系写活动航点文件供 auto_mission mapping cruise 热重载；缺省时回退静态
+      sil_waypoints_<map>.yaml。
       V1.30.0 新增可选 quality_flags（受控词表：seq_gap/stream_stalled/clock_stalled/
       clock_regressed/control_starved/barrier_miss/calibration_mismatch/first_control_timeout/
       data_barrier_timeout）。仅 SIL 联调启用，实车严禁。

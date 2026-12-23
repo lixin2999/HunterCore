@@ -9788,3 +9788,62 @@ Date：2026-12-18
 ### 9. 文档同步
 
 - `README.md`：版本要点新增 V1.30.3（置顶，原 V1.30.2 保留）；门禁行标注 V1.30.3 复验通过。
+
+---
+
+## V1.30.4（真 SIL 闭环修复契约补充：boot 帧 `meta.waypoints`，配套 HunterSim 3.12.4 / HunterEdge V0.5.4）
+
+Date：2026-12-18
+变更类型：契约新增可选字段 + 文档联动（**仅 `carla_edge_sensor.schema.json` `meta.waypoints` 可选字段与注释/接口规范更新**；不需重建镜像、不需重放 DDL；**需重新生成/下发契约 ConfigMap**）；配套 HunterSim 3.12.4 / HunterEdge V0.5.4 同轮整改
+
+### 1. 背景
+
+- 2026-12-18 真 SIL 现场（map=Town06、sim_id=sim-20261218084120-85de585e）：场景下发后车辆一直不动、仿真端 `ego_physical_stuck_edge` 持续。根因：仿真端 ego 按 `scene_key` 散列选出生点，而车端 mapping cruise 消费的静态 `sil_waypoints_<map>.yaml` 取自地图 spawn 列表前 8 点，与出生位姿无关 → 纯方位角 P 控制斜插首点冲出路外物理卡滞。
+- 方案：仿真端随 boot 帧 `meta.waypoints` 下发沿 ego 实际出生车道链生成的航点（CARLA 原始系），车端翻到 ROS 系写活动航点文件。本版在契约层登记 `meta.waypoints` 可选字段，使 schema 校验/接口规范与两端实现对齐。
+
+### 2. 变更内容
+
+1. **`contracts/kafka/schemas/carla_edge_sensor.schema.json`**：`meta` 新增可选 `waypoints`：
+   - `type: array`、`maxItems: 32`；item 为 object（`additionalProperties: false`），必填 `x`/`y`/`yaw`，可选 `z`（默认 0.0），均为 number；
+   - 语义：boot 帧可选（HunterSim V3.12.4 / HunterCore V1.30.4），沿 ego 实际出生车道链生成的 SIL 航点（CARLA 原始系：`x/y/z` 米、`yaw` 弧度），车端 `sil_bridge` 翻到 ROS 系写活动航点文件；缺省时车端回退静态 `sil_waypoints_<map>.yaml`；约束：首点距 ego 出生位姿 >0.30m、相邻间距 ≥2m；
+   - boot example 补齐 2 点 `waypoints` 示例；schema 顶层/`meta` description 升版标注 V1.30.4。
+2. **`contracts/kafka/topics.yaml`**：`carla_edge_sensor` 说明注释补 V1.30.4「boot 帧可选 `meta.waypoints`（≤32 点，CARLA 原始系 `{x,y,z,yaw}`）」条目（键集与 Topic 定义不变）。
+3. **`docs/HUNTER仿真数据接口规范.md`**：文档版本 V1.3（对齐基线 V1.30.4 / V3.12.4 / V0.5.4）；§5.2 `meta` 字段表新增 `waypoints` 行。
+
+### 3. 兼容性
+
+- **纯增量可选字段**：旧版发送方（不带 `meta.waypoints`）与旧版车端（忽略未知键）均不受影响；`carla_sensor_data`、`carla_edge_control` 等其余 schema 不变。
+- `meta` 为开放对象（未设 `additionalProperties: false`），新增 `waypoints` 不缩小既有合法输入范围。
+
+### 4. 验证（本门禁实跑，Python 3.12）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 数据层/Topic/Schema 契约校验 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（exit=0，含 `carla_edge_sensor.schema.json` 校验） |
+| K8s/基础设施契约校验 | `python scripts/verify_infra.py` | **全部校验通过**（exit=0） |
+| 仿真端配套 | HunterSim `pytest tests -q` | **2104 passed**（V3.12.4；基线 2091 + 13 新增） |
+| 车端配套 | HunterEdge `pytest src/hunter_agents/sil_bridge_agent/test -q` | **238 passed**（V0.5.4；基线 229 + 9 新增） |
+
+### 5. 部署与生效
+
+- 平台：**重新生成/下发契约 ConfigMap**（`python scripts/generate_contracts_configmap.py` 后重新 apply，使 `carla_edge_sensor` schema 含 `meta.waypoints`）；**不重建镜像、不重放 DDL**。
+- 配套升级：仿真机升 HunterSim 3.12.4（`uv pip install -e .` + `huntersim down && huntersim up`）；Jetson 升 HunterEdge V0.5.4（`colcon build --symlink-install --packages-select sil_bridge_agent` 后重跑 `hunter_sil_up.sh`）；两端**必须同轮上线**才形成闭环（旧仿真端无 `meta.waypoints`，车端回退静态航点仍不动）。
+- 生效判据：boot 帧 JSON 含 `meta.waypoints` 且通过 schema 校验；车端日志 `boot 航点已装载：沿 ego 出生车道 N 点…`；车辆按 `cruise_max_speed=1.2 m/s` 起步、仿真端不再持续 `ego_physical_stuck_edge`。
+
+### 6. 风险
+
+- 无新增风险：字段可选、上限 32 点、缺省回退静态航点；旧版平台即使未及时重生成 ConfigMap，对新 boot 帧是否放行取决于 schema 校验是否启用 `additionalProperties: false`（`meta` 未收紧，兼容）。
+
+### 7. 回滚
+
+- 回退 `carla_edge_sensor.schema.json`/`topics.yaml` 并重新生成 ConfigMap；仿真机/车端按各自 `release.md` 回滚；无 DDL/数据迁移。
+
+### 8. 待办（未闭环，如实标注）
+
+- 本机 Windows 无 ROS2/CARLA：真 SIL 实机复测（启动后车辆起步、巡航完成、场景不超时）待现场 Jetson + 仿真机执行并回填读数。
+- 平台部署机升级后需实跑一次 ConfigMap 重新生成/下发并确认 schema 已含 `meta.waypoints`。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.4（置顶，原 V1.30.3 保留）；门禁行标注 V1.30.4 复验通过（schema 含 `meta.waypoints`）。
+- `docs/HUNTER仿真数据接口规范.md`（本机已改，该目录被 `.gitignore` 忽略不入库）：V1.3 / 对齐基线 V1.30.4/V3.12.4/V0.5.4 / §5.2 `meta.waypoints`。
