@@ -9826,9 +9826,144 @@ Date：2026-12-18
 
 ### 5. 部署与生效
 
-- 平台：**重新生成/下发契约 ConfigMap**（`python scripts/generate_contracts_configmap.py` 后重新 apply，使 `carla_edge_sensor` schema 含 `meta.waypoints`）；**不重建镜像、不重放 DDL**。
-- 配套升级：仿真机升 HunterSim 3.12.4（`uv pip install -e .` + `huntersim down && huntersim up`）；Jetson 升 HunterEdge V0.5.4（`colcon build --symlink-install --packages-select sil_bridge_agent` 后重跑 `hunter_sil_up.sh`）；两端**必须同轮上线**才形成闭环（旧仿真端无 `meta.waypoints`，车端回退静态航点仍不动）。
-- 生效判据：boot 帧 JSON 含 `meta.waypoints` 且通过 schema 校验；车端日志 `boot 航点已装载：沿 ego 出生车道 N 点…`；车辆按 `cruise_max_speed=1.2 m/s` 起步、仿真端不再持续 `ego_physical_stuck_edge`。
+> **上线顺序（必须按序、三端同轮）**：HunterCore 契约 ConfigMap → 仿真机 HunterSim 3.12.4 → Jetson HunterEdge V0.5.4 → 平台下发场景 → 车端 `hunter_sil_up.sh`。平台侧**不重建镜像、不重放 DDL**；仿真端与车端缺一不可（旧仿真端不带 `meta.waypoints`、旧车端忽略该字段，任一端未升都会回退静态航点，车辆仍可能不动）。
+
+#### 5.1 平台侧：契约同步（先分辨 Compose 单机 / K8s 两种形态）
+
+> **部署形态分流（2026-12-23 实机踩坑）：**
+> - **Docker Compose 单机部署（如当前 `/opt/HunterCore` 服务器，无 K8s 集群）**：**不要执行 `kubectl`**。本机无可用 kubeconfig 时 kubectl 会兜底访问 `http://localhost:8080`（正是 api-gateway 宿主端口），报 `couldn't get current server API group list / failed to download openapi: the server could not find the requested resource`，`--validate=false` 与 `--server-side` 均无效（同 V1.23.5 定性）。生产编排 `infra/deploy/docker-compose.yml` 已将 `./contracts` 以只读 bind mount 挂到容器 `/app/contracts`（`KAFKA_CONTRACT_DIR=/app/contracts/kafka`），`git pull` 后新 schema 在容器内即刻可见；本轮 `carla.{sim_id}.edge_sensor` 仅由车端 `sil_bridge_agent` 消费，平台服务无代码/DDL/镜像改动。求稳可重启挂契约的 4 个服务：
+>
+>   ```bash
+>   cd /opt/HunterCore
+>   grep -c '"waypoints"' contracts/kafka/schemas/carla_edge_sensor.schema.json   # 期望 2
+>   docker compose -f infra/deploy/docker-compose.yml --project-directory . \
+>     restart data-collector data-analytics scene-service vil-forwarder
+>   ```
+>
+>   完成即可直接跳到 5.2。
+> - **K8s 形态（有可用集群与 kubeconfig）**：按下面 1)~4) 重新生成并下发 `hunter-contracts` ConfigMap。
+
+在 K8s 部署机（有 `kubectl` 权限、仓库根目录；Ubuntu 无 `python` 别名时把 `python` 换成 `python3`）：
+
+```bash
+cd <HunterCore 仓库根目录>
+git pull                                  # 同步 V1.30.4：schema / topics / README / release
+
+# 1) 重新生成契约 ConfigMap 清单（产物 infra/k8s/base/03-configmap-contracts.yaml）
+python3 scripts/generate_contracts_configmap.py
+
+# 2) 本地门禁复核（均应通过）
+python3 scripts/generate_contracts_configmap.py --check   # [PASS] 与 contracts/kafka 一致
+python3 scripts/verify_data_layer.py                      # 37 项通过，0 失败
+
+# 3) 渲染 K8s 清单（{version} → 平台当前发布版本，产物 build/k8s/）
+python3 scripts/render_k8s.py --version <平台发布版本>
+
+# 4) 下发契约 ConfigMap（仅此一个对象；不重放 DDL、不重建镜像）
+kubectl apply -f build/k8s/base/03-configmap-contracts.yaml
+#   若采用整目录 apply 亦可：kubectl apply -f build/k8s/base/
+```
+
+> 实机踩坑提醒（V1.30.4 部署实测）：
+> - `verify_data_layer.py` 依赖项目 Python 环境（`pydantic` 等），系统裸 `python3` 会报 `ModuleNotFoundError: No module named 'pydantic'`；且 `hunter_common` 使用 `enum.StrEnum`，**需 Python 3.11+**（Ubuntu 22.04 默认 3.10 不可用，且可能缺 `python3-venv`/`ensurepip`）。用 Python 3.12 建 venv（如 `uv venv --python 3.12 --seed .venv` 或 `python3.12 -m venv .venv`），`.venv/bin/pip install -e "common/python[dev]"` 后运行 `.venv/bin/python scripts/verify_data_layer.py`；
+> - `build/k8s/` 是 `render_k8s.py` 的渲染产物（被 `.gitignore` 忽略），未渲染时 `kubectl apply -f build/k8s/...` 会报路径不存在。只更新契约 ConfigMap 时可跳过渲染，直接 `kubectl apply -f infra/k8s/base/03-configmap-contracts.yaml`（该文件无 `{version}` 占位符）；其余服务清单仍需 `render_k8s.py --version <平台发布版本>` 渲染（版本号取集群现有镜像 tag）。
+> - 若 `kubectl apply` 报 `error validating data: failed to download openapi: the server could not find the requested resource`（kubectl 与集群版本的 OpenAPI 发现问题，与清单内容无关），加 `--validate=false` 或改用服务端校验：`kubectl apply --validate=false -f infra/k8s/base/03-configmap-contracts.yaml`（或 `--server-side`）。
+
+- 挂载该 ConfigMap 的 4 个 Deployment（`KAFKA_CONTRACT_DIR=/app/contracts/kafka`）：`data-collector`、`data-analytics`、`scene-service`、`vil-forwarder`。ConfigMap 更新后 kubelet 会同步卷内文件（约 1 分钟内），但为让进程内契约加载器立即重新读取新 schema，建议滚动重启这 4 个 Deployment：
+
+```bash
+kubectl -n hunter-core rollout restart \
+  deployment/data-collector deployment/data-analytics deployment/scene-service deployment/vil-forwarder
+kubectl -n hunter-core rollout status deployment/data-collector
+# 其余三个同理；等待全部 rollout 完成
+```
+
+- 集群侧核验：
+
+```bash
+# 新 schema 已进入 ConfigMap（应命中 waypoints 定义）
+kubectl -n hunter-core get configmap hunter-contracts \
+  -o jsonpath='{.data["schemas/carla_edge_sensor.schema.json"]}' | grep -c '"waypoints"'
+# 期望输出 ≥ 2（schema 定义 1 处 + boot example 中的 1 处）
+kubectl -n hunter-core get configmap hunter-contracts -o yaml | grep -n "waypoints"
+```
+
+- 不需要动的东西：数据库 DDL（无迁移）、业务镜像（版本不变）、Kafka Topic 定义（仅注释变化，无需重建 Topic）。
+
+#### 5.2 仿真机：升级 HunterSim 3.12.4
+
+```bash
+cd <HunterSim 仓库根目录>
+git pull                                           # 同步 V3.12.4
+uv sync                                            # 本次无新增依赖，保险起见同步一次
+uv pip install -e .                                # 刷新已安装元数据（否则 huntersim version 仍显示旧版本）
+huntersim version                                  # 应为 3.12.4
+huntersim doctor                                   # 预检（kafka / carla 等项）
+
+# 停旧实例并重启（huntersim up 前台运行；如用现场外部封装可先 huntersim down）
+# 先 Ctrl+C 结束原 huntersim up（或外部封装 stop），确认 127.0.0.1:8090 / :8080 已释放
+huntersim up
+```
+
+- `.env` 无需新增键（V3.12.4 不引入新环境变量/开关）；原有 `EDGE_LINK_*` 建图轮配置保持不变。
+- 若用 Docker / K8s 部署：重建 `hunter-sim:3.12.4` 镜像（`Makefile` / `docker-compose.yml` / `k8s/deployment.yaml` 已同步 tag）后替换 Pod/容器。
+- 仿真端自检：起场景后日志应出现 `sil_waypoints_ready`；`/viz` 面板 elapsed/progress 按仿真时钟推进、不再出现持续 `ego_physical_stuck_edge`。
+
+#### 5.3 Jetson：升级 HunterEdge V0.5.4
+
+```bash
+# 1) 同步代码并确认新文件到位
+cd ~/HunterEdge
+git pull
+ls src/hunter_agents/sil_bridge_agent/sil_bridge_agent/sil_waypoints.py \
+   src/hunter_agents/sil_bridge_agent/test/test_v054_boot_waypoints.py
+
+# 2) 停掉正在跑的 SIL 栈（前台 hunter_sil_up.sh 用 Ctrl+C；若曾 enable sil-bridge.service 一并停）
+sudo systemctl stop sil-bridge.service 2>/dev/null || true
+pgrep -af sil_bridge_node || echo "桥接已停止"
+
+# 3) 重编 sil_bridge_agent（纯 Python，无需重编 C++ / 消息包）
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install --packages-select sil_bridge_agent
+chmod +x src/hunter_agents/sil_bridge_agent/scripts/sil_bridge_node
+source install/setup.bash
+
+# 4) 单测（无需 ROS 环境，应为 238 passed）
+cd src/hunter_agents/sil_bridge_agent && python3 -m pytest test -q && cd ~/HunterEdge
+
+# 5) 活动航点文件须对桥接运行用户可写（否则 boot 航点写入 WARN 回退静态文件）
+ls -l /etc/hunter/sil_waypoints.yaml
+sudo chown $(id -un) /etc/hunter/sil_waypoints.yaml && sudo chmod 664 /etc/hunter/sil_waypoints.yaml
+```
+
+- 配置不变：`sil_bridge_params.yaml` 键集、ROS 话题/消息、`/etc/hunter/sil_waypoints.d/` 静态目录均不变；`waypoints_active_file` 仍为 `/etc/hunter/sil_waypoints.yaml`（每次 boot 会被 boot 帧航点原子覆盖，文件头注明 `由 sil_bridge boot 帧下发（V0.5.4，勿手改坐标）`）。
+- 起栈：**先由平台下发/起新场景（仿真端建好 `carla.<sim_id>.edge_sensor`），再在 Jetson 起车端栈**：
+
+```bash
+cd ~/HunterEdge && bash src/hunter_bringup/scripts/hunter_sil_up.sh
+```
+
+- 车端自检日志锚点：
+  - 正常：`boot 航点已装载：沿 ego 出生车道 N 点（CARLA 首点=(x,y,yaw=…)）→ /etc/hunter/sil_waypoints.yaml（下次 start_mapping_cruise 热重载生效）`。
+  - 异常回退（按日志处置）：
+    - `boot 帧未携带 waypoints（旧版仿真端），回退静态航点文件装载` ⇒ 仿真机未升 3.12.4；
+    - `boot 航点校验未通过（回退静态航点文件）：<原因>` ⇒ 仿真端下发航点违反约束，检查仿真端 `sil_waypoints_ready` 日志；
+    - `boot 航点写入失败（不影响链路，但巡航仍用旧航点）：<exc>` ⇒ 多为 `/etc/hunter/sil_waypoints.yaml` 属主问题，按 5.3 第 5 步处置后重新下发场景。
+  - `head -20 /etc/hunter/sil_waypoints.yaml`：首点应靠近 ego 出生位姿，且相对 CARLA 坐标 `y` 已取反为 ROS 系。
+
+#### 5.4 联调验收（三端全链路）
+
+1. 平台侧：K8s 形态 `kubectl -n hunter-core get cm hunter-contracts -o yaml | grep -A2 'waypoints'` 可见定义；Compose 形态宿主机 `grep -c '"waypoints"' contracts/kafka/schemas/carla_edge_sensor.schema.json` 输出 2（容器内为同一 bind mount）；`generate_contracts_configmap.py --check` PASS；`verify_data_layer.py` 37 项通过。
+2. 仿真端：`huntersim version` = `3.12.4`；场景启动日志 `sil_waypoints_ready`（点数 N ≥ 2、首点沿出生车道）；`/viz` 面板不再持续 `ego_physical_stuck_edge`。
+3. 车端：`hunter_sil_up.sh` 输出 ⓪~⑦ 通过；日志 `boot 航点已装载…`；`ros2 topic hz /cmd_vel` 非零；`/Odometry` 车速在起步后约 30s 内达到 `cruise_max_speed=1.2 m/s` 量级。
+4. 场景结果：平台/仿真端场景状态 `succeeded`（不再因墙钟误判 `FAILED("Timeout")`）；`/viz` 面板 elapsed 与仿真时钟同口径（低 RTF 不再提前超时）。
+5. 若任一端未升级导致回退静态航点：现象为车端日志出现「回退静态航点文件装载」且车辆仍卡死，按 5.1→5.2→5.3 逐个补齐升级即可（无需回滚平台）。
+
+#### 5.5 回滚（任一端）
+
+- 平台：回退 `contracts/` 改动（Compose 单机 bind mount 即刻生效并重启 4 个服务即可；K8s 形态 `git revert` → `python3 scripts/generate_contracts_configmap.py` → `render_k8s.py` → `kubectl apply -f build/k8s/base/03-configmap-contracts.yaml` + 滚动重启 4 个 Deployment）；无 DDL / 数据回滚。
+- 仿真机：回退到 HunterSim 3.12.3 并 `uv pip install -e .` + 重启；车端会回退静态航点（旧行为）。
+- Jetson：回退 HunterEdge V0.5.3 并重编 `sil_bridge_agent`；此后 boot 帧 `meta.waypoints` 被忽略，与旧版行为一致。
 
 ### 6. 风险
 
@@ -9841,9 +9976,70 @@ Date：2026-12-18
 ### 8. 待办（未闭环，如实标注）
 
 - 本机 Windows 无 ROS2/CARLA：真 SIL 实机复测（启动后车辆起步、巡航完成、场景不超时）待现场 Jetson + 仿真机执行并回填读数。
-- 平台部署机升级后需实跑一次 ConfigMap 重新生成/下发并确认 schema 已含 `meta.waypoints`。
+- 平台部署机升级后需实跑一次契约同步：Compose 单机形态确认 `contracts/` 已 `git pull` 且 bind mount 可见（`grep -c '"waypoints"'` = 2）；K8s 形态才需重新生成/下发 ConfigMap 并确认 schema 已含 `meta.waypoints`。
 
 ### 9. 文档同步
 
 - `README.md`：版本要点新增 V1.30.4（置顶，原 V1.30.3 保留）；门禁行标注 V1.30.4 复验通过（schema 含 `meta.waypoints`）。
 - `docs/HUNTER仿真数据接口规范.md`（本机已改，该目录被 `.gitignore` 忽略不入库）：V1.3 / 对齐基线 V1.30.4/V3.12.4/V0.5.4 / §5.2 `meta.waypoints`。
+
+---
+
+## V1.30.5（现场真 SIL「左右摆头/无法沿车道直行」全量修复配套复验：无契约变更，配套 HunterSim 3.12.8 / HunterEdge V0.5.5）
+
+Date：2026-12-24
+变更类型：配套验证与文档联动（**无契约/代码/DDL 变更**；不需重建镜像、不需重放 DDL、不需重新生成契约 ConfigMap）；配套 HunterSim 3.12.8 / HunterEdge V0.5.5 同轮整改
+
+### 1. 背景
+
+- 真 SIL 现场「车辆不停左右转向、无法沿车道直行」异常分析报告定位跨端问题：① 前端 `/viz`、探针、CLI 版本各自解析，前端顶栏显示旧版本；② 上行信封 `sim_ts` 混用 CARLA 绝对时间与场景时钟，车端 `/clock` 与控制回传被拖歪；③ 默认上行帧率偏高（rgb/depth/lidar 10Hz、imu 50Hz）造成编码与上行积压；④ SIL 航点 20m×8 跨弯道使车端纯 P 控制持续过调蛇行；⑤ SIL 无完成度/偏道/卡滞判据，评估 fail 被实例 `succeeded` 掩盖；⑥ 缺 world frame 推进诊断、`/viz` 看不到 `sim_data` 上行、启动旧日志混杂；⑦ 车端 `ego_state` 非时钟权威、待命巡检空转刷日志、`CRUISE_PARAMS` 横向过激、`auto_mission` 无会话仍持续发零速 `/cmd_vel`。
+- 本轮修复分别落在仿真端（HunterSim `release.md` V3.12.8）与车端（HunterEdge `release.md` V0.5.5）；平台侧契约已由 V1.30.0/V1.30.1 落定，**本版无需改契约**（`meta.carla_ts` 为开放 `meta` 的附加可选键，schema 不变），仅做门禁复验与版本联动。
+
+### 2. 变更内容
+
+1. **无代码/契约/DDL 变更**：V1.30.1 的 37 项门禁（含 7b 三态/质量词表契约一致）直接复验通过；Kafka schema / OpenAPI / enums / DDL 保持 V1.30.1 内容。
+2. **三端配套口径登记**（文档联动）：
+   - HunterSim 3.12.8：新增 `common/version.py::app_version()` 版本单一事实源（`/viz` 顶栏、`/health`、`huntersim version` 统一显示 3.12.8，`viz_status.platform` 增 `sim_data` 零值骨架）；`sim_ts` 改场景时钟、CARLA `data.timestamp` 移入开放 `meta.carla_ts`（附加可选键，schema 不变），`edge_link` sim_lag 改双向 `abs` 判据；默认上行帧率 rgb 5 / depth 2 / lidar 5 / imu 30 / ego_state 20 Hz（`EDGE_LINK_*_FPS` 可覆盖）；SIL 航点 4m×16；新增 `sil_completion_snapshot()` 与 `sil_lane_departure`/`sil_physical_stuck`/`sil_speed_stuck`/`sil_route_not_progressed`/`sil_waypoints_not_completed` 判据，`success_criteria` 增 `sil_completion`/`sil_completion_ok`/`sil_completion_reasons`，评估未通过终态 `failed` 并回填 `failure_reasons`（`carla_status` `COMPLETED`/`FAILED`）；`_check_world_frame_advance` 30s 限频 WARNING；`SimDataProducer.stats()` + `platform.sim_data` + `/viz`「仿真数据上行」行与 `· RTF X×`；启动旧日志归档为 `<stem>-<YYYYmmdd-HHMMSS><ext>`；ego/动物资产降级升 WARNING。**`carla_sensor_data` / `carla_edge_control` 契约与键集不变**。
+   - HunterEdge V0.5.5：`session.py` `_ego_sim_ts` 时钟权威 + 5.0s 混钟门控（`note_sensor()` 返回 `bool`，偏差超限不推进 `_last_sim_ts`/`_last_step_id` 且不喂 `/clock`）；`discovery_loop` 空闲指数退避 + `sil_bridge_params.yaml` 新增键 `idle_discovery_interval_s: 60.0`；`CRUISE_PARAMS` 横向保守化（`cruise_max_speed` 1.0 / `cruise_turn_speed` 0.6 / `cruise_kp_yaw` 0.6 / 新增 `cruise_kd_yaw` 0.4 / `cruise_max_yaw_rate` 0.35 / `cruise_yaw_slow_deg` 25 / `cruise_min_turn_radius` 4.0 等）；`auto_mission` 新增参数 `cruise_kd_yaw`（默认 0.0，实车行为不变）与航向 P+D 控制律，待命心跳无会话且 `/Odometry` 超时不再持续发零速 `/cmd_vel`。`carla_edge_control` 键集与 `quality` 1Hz 节流口径不变。
+   - HunterCore：`scripts/collect-logs.sh` 注释与 MANIFEST（`StderrMerged: yes`、`ScriptVersion 2026-12-24`）对齐 V3.12.8 排障口径（脚本行为不变）。
+3. **README 版本要点/门禁行同步**（见 §9 文档同步）。
+
+### 3. 兼容性
+
+- 无接口/契约/DDL 变化，完全向后兼容；旧版车端/仿真端与 V1.30.5 平台侧混跑行为与 V1.30.4 一致。
+- `meta.carla_ts` 为开放 `meta` 的附加可选键（旧消费端忽略未知键），不缩小既有合法输入范围，无需改 schema。
+
+### 4. 验证（本门禁实跑，Python 3.12）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 数据层/Redis 契约校验 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（exit=0，含 7b 三态/质量词表一致） |
+| K8s/基础设施契约校验 | `python scripts/verify_infra.py` | **全部校验通过**（exit=0） |
+| 仿真端配套 | HunterSim `pytest tests -q --ignore=tests\performance` | **2152 passed**（V3.12.8；V3.12.7 基线 2131 + 刹车归零阈值 1 + 真 SIL 全量修复 20） |
+| 车端配套 | HunterEdge `pytest src/hunter_agents/sil_bridge_agent/test -q` / `pytest src/hunter_bringup/test -q` | sil_bridge **246 passed**（V0.5.5；基线 238 + 8 新增）/ hunter_bringup **4 passed** |
+| 静态检查 | `ruff check --select E,F,W --line-length 120` | 两端改动/新增 py 文件 **0 告警** |
+
+### 5. 部署与生效
+
+- 平台侧**无需部署动作**：无镜像重建、无 DDL 重放、无 ConfigMap 重新生成（`meta.carla_ts` 走开放 meta，无需改 schema）。
+- 三端配套升级：仿真机 `huntersim down && huntersim up` 升 HunterSim 3.12.8（`uv pip install -e .`，`huntersim version` 应为 `3.12.8`；无新增环境变量）；Jetson 升 HunterEdge V0.5.5（`rm -rf build/auto_mission install/auto_mission && colcon build --symlink-install --packages-select sil_bridge_agent auto_mission`，确认 `sil_bridge_params.yaml` 含 `idle_discovery_interval_s: 60.0`，重启 SIL 栈）。
+- 生效判据：`/viz` 顶栏显示 `3.12.8`、SIL 链路卡出现「仿真数据上行」行、自车仿真时间带 `· RTF X×`；评估未通过时实例终态为 `failed` 且 `failure_reasons` 列出原因；启动目录生成旧日志归档文件；车端日志无混钟回退、无会话不再刷零速 `/cmd_vel` 日志；弯道场景自车沿车道直行不再摆头。
+
+### 6. 风险
+
+- 无新增风险；两端建议同轮升级（仅升仿真端：航点/判据已更严，旧车端 `CRUISE_PARAMS` 仍可能蛇行；仅升车端：`meta.carla_ts` 缺失不影响，但 `sim_ts` 仍按旧口径混钟）。
+- SIL 判定更严格（偏道 2.0m / 终航点 3.0m / 进度下限 / 卡滞 / 航点完成度），历史宽松通过的 SIL 轮次可能转为 `failed`——属预期收口。
+
+### 7. 回滚
+
+- 平台侧无变更，无需回滚；两端按各自 `release.md` 回滚代码重编重启即可（HunterEdge 回滚后 `idle_discovery_interval_s` 键残留无害）。
+
+### 8. 待办（未闭环，如实标注）
+
+- 本机 Windows 无 ROS2/colcon/CARLA：HunterEdge `colcon build` 重编与真 SIL 实机复测、HunterSim 3.12.8 弯道场景实跑阈值标定（偏道 2.0m / 终航点 3.0m / 进度下限 20%）待 Jetson + 仿真机现场执行。
+- 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数（延自 V1.30.1 §8）。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.5（置顶，原 V1.30.4 保留）；门禁行标注 V1.30.5 复验通过（无契约变更）。
+- `scripts/collect-logs.sh`（本机已改）：注释与 MANIFEST 对齐 V3.12.8 排障口径（`StderrMerged: yes`、`ScriptVersion 2026-12-24`）。

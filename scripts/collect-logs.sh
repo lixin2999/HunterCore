@@ -148,6 +148,8 @@ collect_service_logs() {
     services=("${DEFAULT_SERVICES[@]}")
   fi
   for svc in "${services[@]}"; do
+    # V3.12.8：docker compose logs 已合并容器 stdout/stderr（2>&1 同时拦截 docker 自身 stderr），
+    # 输出附件包含 stderr 堆栈，便于定位 Kafka 生产者/broker 异常
     if (cd "$APP_DIR" && docker compose logs --no-color --tail="$TAIL_LINES" "$svc") \
       >"${STAGE_DIR}/logs/${svc}.log" 2>&1; then
       log_info "已收集日志：${svc}（尾 ${TAIL_LINES} 行）"
@@ -305,7 +307,8 @@ main() {
     printf 'DATA_DIR: %s\n' "$DATA_DIR"
     printf 'LOG_DIR: %s\n' "$LOG_DIR"
     printf 'TailLines: %s\n' "$TAIL_LINES"
-    printf 'ScriptVersion: collect-logs.sh (2026-09-19)\n'
+    printf 'StderrMerged: yes (docker compose logs 合并容器 stdout/stderr)\n'
+    printf 'ScriptVersion: collect-logs.sh (2026-12-24)\n'
   } >"${STAGE_DIR}/MANIFEST.txt"
 
   # ⑥ 脱敏自检（失败仅告警，不阻止打包，便于人工判断）
