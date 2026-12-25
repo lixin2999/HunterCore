@@ -10043,3 +10043,59 @@ Date：2026-12-24
 
 - `README.md`：版本要点新增 V1.30.5（置顶，原 V1.30.4 保留）；门禁行标注 V1.30.5 复验通过（无契约变更）。
 - `scripts/collect-logs.sh`（本机已改）：注释与 MANIFEST 对齐 V3.12.8 排障口径（`StderrMerged: yes`、`ScriptVersion 2026-12-24`）。
+
+## V1.30.6（Date：2026-12-24）
+
+**现场真 SIL「走一步停一步 / 行人过后胡乱行驶」全量修复配套复验：无契约/代码/DDL 变更**——配套 HunterSim 3.12.9 / HunterEdge V0.5.6。平台侧零变更，仅登记配套与复验口径。
+
+### 1. 背景
+
+2026-12-24 真 SIL 现场复测（sim_id=sim-20261224091013-a468561a / scene=002e8a81-d062-4e82-8e6f-4dbabeabe73b / map=Town06 / 16 航点 / cruise_max_speed=1.0）：① 自车「走一步停一步」——仿真端同轮 1827 行日志 `active -> sim_lag` 共 148 次（`sim_lag` 首判即强刹）；车端 5 条流均有收有发（点云 5.7Hz / 彩色 2.3Hz / 深度 1.1Hz / IMU 27.4Hz / 真值 19.1Hz）、`/cmd_vel` 19.996Hz，但后者巡检间隔 9.4/8.3/38.4/27.5s 抖动、`巡检 #382~#386` 增长缓慢（重流 decode+publish 阻塞 Kafka 消费线程 → 控制帧 `sim_ts` 冻结）；② 行人通过后「胡乱行驶」——`sudden_cross` 固定 6m 触发距离与低速不匹配 + `EventDetector` 每 tick 重复触发 + `auto_mission` 完成态被重复 start 归零后掉头开回 wp#0 并绕最小转弯圆原地打转 92s。
+
+### 2. 变更内容（平台侧）
+
+- **无契约 / 代码 / DDL 变更**；不新增 Kafka Topic 或字段、不改 `base.py`、不改 OpenAPI；HunterCore 工作树无改动（`git status` 干净）。
+- 配套口径登记：
+  - HunterSim 3.12.9：`EdgeLinkSettings.sim_lag_confirm_s`（默认 1.0s，env `EDGE_LINK_SIM_LAG_CONFIRM_S`，0=旧即时判）连续确认替代首判即强刹；`builtin_scenario.py` 纵向速度反馈低通 `_EDGE_SPEED_FEEDBACK_ALPHA=0.4` + 油门与刹车互斥；`sudden_cross` 动态触发距离 `max(4.0, min(20.0, ego_speed*cross_time*0.8+1.0))`；`EventDetector._scene_triggered` 单次锁存 + `reset()` 清空；`pyproject.toml` 版本 3.12.9。
+  - HunterEdge V0.5.6：`sil_bridge_agent` 新增 `async_heavy_publish`（`DEFAULT_CONFIG` 默认 false，部署 YAML 置 true），lidar/rgb/depth decode+publish 移入 worker 线程 `heavy_publish_loop`；`auto_mission` 完成态幂等（`cruise_completed_`）+ 不可达/stall 脱困（`cruise_stall_timeout_s` 默认 8.0s）+ `stop_mapping_cruise` 清完成态；`hunter_sil_up.sh` ③ 接受自动巡航已启动。
+
+### 3. 兼容性
+
+- 无契约变化：已有 schema / ProgramMap / ConfigMap 完全兼容，三端可独立升级；平台历史轮次数据无需迁移。
+- 建议同轮升级：仿真端 3.12.9 与车端 V0.5.6 配合消除「走一步停一步 / 胡乱行驶」；仅升其一不退化为错误状态。
+
+### 4. 验证
+
+| 类别 | 命令 | 结果 |
+|------|------|------|
+| 数据层门禁 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（含 DDL↔ORM↔Alembic、Kafka Topic/JSON Schema、Redis Key、MinIO、7b 三态/质量词表一致） |
+| 基础设施 | `python scripts/verify_infra.py` | **全部校验通过** |
+| 仿真端配套 | HunterSim `pytest tests -q --ignore=tests\performance` | **2163 passed**（V3.12.8 基线 2152 + 11 新增 `tests/test_v3129_sil_loop_fixes.py`） |
+| 车端配套 | HunterEdge `pytest src/hunter_agents/sil_bridge_agent/test -q` / `pytest src/hunter_bringup/test -q` | sil_bridge **251 passed**（基线 246 + 5）/ hunter_bringup **4 passed** |
+| 静态检查 | `ruff check --select E,F,W --line-length 120` | 两端改动/新增 py 文件 **0 告警** |
+
+### 5. 部署与生效
+
+- 平台侧**无需部署动作**：无镜像重建、无 DDL 重放、无 ConfigMap 重新生成（无契约变更）。
+- 三端配套升级：仿真机 `git pull` → `uv pip install -e .` → `huntersim down && huntersim up`（`huntersim version` 应为 `3.12.9`，镜像 `hunter-sim:3.12.9`）；Jetson `rm -rf build/auto_mission install/auto_mission && colcon build --symlink-install --packages-select sil_bridge_agent auto_mission`，确认 `sil_bridge_params.yaml` 含 `async_heavy_publish: true`，重启 SIL 栈。
+- 生效判据：仿真端日志 `active -> sim_lag` 显著下降（同轮不再百余次）；车端 `SIL 数据｜` 明细无 `异步发布覆盖` 暴涨、到达间隔不再 10s 级抖动；巡航完成后重复 start 返回「保持完成态不重启」；行人通过后跳过不可达点沿航点续跑至终点。
+
+### 6. 风险
+
+- 无新增风险；两端建议同轮升级（仅升仿真端：车端重流阻塞仍在，控制帧 `sim_ts` 冻结问题不消失；仅升车端：仿真端 `sim_lag` 首判即强刹仍在，仍会走一步停一步）。
+- `sim_lag_confirm_s` 默认 1.0s 让 `sim_lag` 判定延迟 1s（`EDGE_LINK_SIM_LAG_CONFIRM_S=0` 可回旧行为），对「真实 sim 长时间滞后」的强刹仍会触发。
+
+### 7. 回滚
+
+- 平台侧无变更，无需回滚；两端按各自 `release.md` 回滚代码重编重启即可（HunterEdge 回滚后 `async_heavy_publish` 键残留无害）。
+
+### 8. 待办（未闭环，如实标注）
+
+- 本机 Windows 无 ROS2/colcon/CARLA：Jetson `colcon build` 重编与 HunterSim 3.12.9 + HunterEdge V0.5.6 联合真 SIL 实机复测（走一步停一步、行人通过后胡乱行驶、多轮场景自动切换）待现场执行。
+- 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数（延自 V1.30.1 §8）。
+- 平台下发场景与车端/仿真端语义对齐：HunterSim 3.12.9 动态触发距离 + 事件单次锁存、HunterEdge V0.5.6 完成态幂等/不可达脱困已收敛；`success_criteria.desired_speed_ms` 等平台侧口径与车端 `cruise_max_speed` 对齐需现场复核。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.6（置顶，原 V1.30.5 保留）；门禁行标注 V1.30.6 复验通过（无契约变更）。
+- 配套仓库：HunterSim `release.md` 追加 V3.12.9；HunterEdge `release.md` 追加 V0.5.6。
