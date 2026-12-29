@@ -10099,3 +10099,60 @@ Date：2026-12-24
 
 - `README.md`：版本要点新增 V1.30.6（置顶，原 V1.30.5 保留）；门禁行标注 V1.30.6 复验通过（无契约变更）。
 - 配套仓库：HunterSim `release.md` 追加 V3.12.9；HunterEdge `release.md` 追加 V0.5.6。
+
+## V1.30.7（Date：2026-12-29）
+
+**现场真 SIL「横穿参与者不按场景预设触发 / 跨轮会话残留时钟」修复配套复验：无契约/代码/DDL 变更**——配套 HunterSim 3.12.12 / HunterEdge V0.5.9。平台侧零变更，仅登记配套与复验口径。
+
+### 1. 背景
+
+2026-12-29 真 SIL 现场复测反馈两轮场景：run-1 `pedestrian_crossing` 5 个行人在 setup 时立即起步、未等待场景预设事件 `ev-1`（`distance < 15`）；run-2 `animal_crossing` 的 `animal-1` 出生 `(548.6,37.2)`（前方约 45m、左侧 -4.5m），配置速度 4.00m/s、终点 `(548.6,57.2)`，场景事件 `ev-1`（`relative_distance longitudinal < 39`）在 sim 12.98 已触发（`actual=38.970`），但 walker 仍按旧版自车距离启发式等待，直到自车贴到约 0.5m 才以 4.5m/s 窜出，sim 42.20 接触（`gap=1.44m ≤ 1.50m`）。另有跨轮场景切换后车辆「走一步停一步」：车端上一轮 stop 后残留 `sim_ts≈29.98`/`step_id=1500`，新 `sim_id` boot 未重置，仿真端 `sim_lag` 看门狗误判强刹。修复分别落在 HunterSim V3.12.12 与 HunterEdge V0.5.9；平台侧契约已由 V1.30.0/V1.30.1 落定，**本版无需改契约**，仅做门禁复验与版本联动。
+
+### 2. 变更内容（平台侧）
+
+- **无契约 / 代码 / DDL 变更**；不新增 Kafka Topic 或字段、不改 `base.py`、不改 OpenAPI；HunterCore 除文档（README/release.md）外工作树无改动。
+- 配套口径登记：
+  - HunterSim 3.12.12：`event_detector.py` 新增 `trigger_matches(trigger, metrics)`（与 `update_scene_triggers` 共用 `_actual_value`/`_compare` 口径，缺度量返回 `None`）；`builtin_scenario.py` 脚本化横穿 walker 注册时按「参与者自身 `behavior_trigger`（可评估类型）> 场景距离逼近事件（`DISTANCE` + `<`/`<=`，含 `relative_distance longitudinal`）> 其它 `DISTANCE` > 其它可评估事件」选择放行条件（`DISABLED`/`EVENT`/`POSITION` 与 `disable_scene_event_triggers` 不启用）；`tick()` 先评估场景事件触发/动作，再用本 tick 指标 `_release_scripted_walkers()` 放行，随后 `_advance_scripted_walkers()` 推进；命中前保持出生点、命中同一 tick 即按场景速度横穿/窜入（`sudden_cross` 保持 4.5m/s），只放行一次；无触发条件保留旧行为；新增 `tests/test_v31212_sil_crossing_triggers.py` 17 项，全量 2220 passed。
+  - HunterEdge V0.5.9：`sil_bridge_agent/session.py` `handle_session()` boot 重置条件由 `if self._active and incoming and incoming != self._sim_id:` 改为 `if incoming and self._sim_id and incoming != self._sim_id:`，stop 后新 `sim_id` boot 也会 `_reset_locked()` 清空旧 `sim_ts`/`step_id` 时钟缓存（同 `sim_id` 重复 boot 保持幂等、全局 `seq` 单调递增）；`test_session.py` 新增 2 项守卫，`sil_bridge_agent` 254 passed + `hunter_bringup` 4 passed = 258 passed。
+
+### 3. 兼容性
+
+- 无契约变化：已有 schema / ProgramMap / ConfigMap 完全兼容，三端可独立升级；平台历史轮次数据无需迁移。
+- 建议同轮升级：仿真端 3.12.12 与车端 V0.5.9 配合，修复横穿参与者按预设触发放行与跨轮会话残留时钟。
+
+### 4. 验证
+
+| 类别 | 命令 | 结果 |
+|------|------|------|
+| 数据层门禁 | `python scripts/verify_data_layer.py` | **37 项通过，0 失败**（exit=0；含 DDL↔ORM↔Alembic、Kafka Topic/JSON Schema、Redis Key、MinIO、7b 三态/质量词表一致） |
+| 基础设施 | `python scripts/verify_infra.py` | **全部校验通过**（exit=0） |
+| 仿真端配套 | HunterSim `pytest tests -q --ignore=tests\performance` | **2220 passed**（V3.12.11 基线 2203 + 17 新增 `tests/test_v31212_sil_crossing_triggers.py`） |
+| 车端配套 | HunterEdge `pytest src/hunter_agents/sil_bridge_agent/test -q` / `pytest src/hunter_bringup/test -q` | sil_bridge **254 passed**（V0.5.8 基线 252 + 2 新增）/ hunter_bringup **4 passed**（合计 258 passed） |
+| 静态检查 | `ruff check --select E,F,W --line-length 120` | 两端改动/新增 py 文件 **0 告警** |
+
+### 5. 部署与生效
+
+- 平台侧**无需部署动作**：无镜像重建、无 DDL 重放、无 ConfigMap 重新生成（无契约变更）。
+- 三端配套升级：仿真机 `git pull` → `uv pip install -e .` → `huntersim down && huntersim up`（`huntersim version` 应为 `3.12.12`，镜像 `hunter-sim:3.12.12`）；Jetson 升 HunterEdge V0.5.9（`colcon build --symlink-install --packages-select sil_bridge_agent`，纯 Python 无需重编 `auto_mission`，停旧进程后重跑 `hunter_sil_up.sh`）。
+- 生效判据：真 SIL 行人在 `ev-1` 命中前保持出生点、命中同 tick 起步（日志 `scripted_walker_release: actor=... source=event:ev-1 ...`）；动物场景在 `ev-1` 命中时即以 4.5m/s 窜入（不再贴身碰撞）；跨轮新 `sim_id` 首帧控制不再携带上一轮 `sim_ts`/`step_id`，仿真端无起始 `sim_lag` 负值强刹。
+
+### 6. 风险
+
+- 无新增风险；两端建议同轮升级（仅升仿真端：跨轮会话残留时钟仍在；仅升车端：横穿参与者仍不按场景预设触发放行）。
+- 横穿触发语义改为优先遵守场景事件/参与者触发：无触发条件时保持旧行为；若场景配置了 `DISTANCE` 事件但期望行人提前起步，需在场景侧调整触发阈值或为参与者配置 `behavior_trigger`。
+
+### 7. 回滚
+
+- 平台侧无变更，无需回滚；两端按各自 `release.md` 回滚代码重编/重启即可。
+
+### 8. 待办（未闭环，如实标注）
+
+- 本机 Windows 无 ROS2/colcon/CARLA：HunterEdge `colcon build` 重编与 HunterSim 3.12.12 + HunterEdge V0.5.9 联合真 SIL 实机复测待现场执行。
+- run-2 sim 201.72~202.16 约 1.7s 控制帧 `sim_ts` 停留（`step_id=10003`）后自恢复（`control_sim_ts=201.06`、`sim_lag_s=1.10`），疑为上游瞬时帧滞后，待结合车端/网络日志继续定位并回填读数。
+- run-1 直道 cmd `v=1.0` 时 `v_fwd` 0.84~1.16（均值约 1.014）、油门 0.07~0.15、刹车 0，无油刹翻转/看门狗停车，属低速 CARLA 物理残差，本版未调 PI 参数。
+- 部署机升级后完成「断流注入 → INVALID 报告 / suite_run_item 回填 verdict」实机验收并回填读数（延自 V1.30.1 §8）。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.7（置顶，原 V1.30.6 保留）；门禁行标注 V1.30.7 复验通过（无契约变更）。
+- 配套仓库：HunterSim `release.md` 追加 V3.12.12（README/user_manual/deployment_and_operations/docs 同步）；HunterEdge `release.md` 追加 V0.5.9（README/User_Manual/Deployment_Guide 同步）。
