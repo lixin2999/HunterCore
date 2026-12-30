@@ -10243,7 +10243,7 @@ Date：2026-12-24
 
 ### 8. 待办（未闭环，如实标注）
 
-- Docker 实机验证：`flink-job-reconciler` 启动（入口 + `FLINK_PROPERTIES` + `flink run`）、杀死/重建 `flink-jm` 后自动重提三作业的演练、`health-check.sh` 新容器项与侧车日志输出，待部署环境执行并回填读数。
+- Docker 实机验证：`flink-job-reconciler` 启动（入口 + `FLINK_PROPERTIES` + `flink run`）、杀死/重建 `flink-jm` 后自动重提三作业的演练、`health-check.sh` 新容器项与侧车日志输出，待部署环境执行并回填读数。**（V1.30.9 §1.1 已回填：2026-12-30 部署机执行并通过——侧车启动日志正常且 `restarts=0`、`docker restart hunter-flink-jm` 后下一轮对账自动重提三作业 `RUNNING`、三消费组位点与 `analytics:ingest_latency` 指标恢复；验收同时暴露 `hunter-vil-forwarder` 既有缺陷，见 V1.30.9）**
 - 页面实测：数据分析页 4 面板待生成空态（无红错 toast、无假指标、重新查询可用）与看板入库延迟趋势占位三档文案，待浏览器验收。
 - 离线评估文档生产者（写入 MinIO `hunter-reports/eval_documents/latest.json` 的 Spark 作业）仍缺失，评估面板在补齐前持续显示待生成提示（延自既有缺口，本版以友好降级处理）。
 
@@ -10251,3 +10251,84 @@ Date：2026-12-24
 
 - `README.md`：版本要点新增 V1.30.8（置顶，原 V1.30.7 保留）。
 - 本文件追加 V1.30.8 条目。
+
+## V1.30.9（Date：2026-12-30）
+
+**修复 vil-forwarder `Settings` 缺 `consumer_batch_size` / `consumer_poll_timeout_seconds` 导致 Kafka 消费者构造期 `AttributeError`、30s 退避重启环（VIL 数据面不工作；V1.30.8 实机部署重建镜像后暴露的既有缺陷；无契约 / DDL 变更）**
+
+### 1. 背景与根因
+
+#### 1.1 V1.30.8 部署验收回填（本版背景）
+
+部署机（`/opt/HunterCore`，提交 `0e3163e`）执行 `git pull` → `sudo bash scripts/install.sh --step 6 -y`（Step 6–13，重建镜像并 recreate 全部业务服务与 `flink-jm`/`flink-tm`）后现场验收读数：
+
+- 侧车 `flink-job-reconciler` 启动正常（`09:21:06` 启动日志：`jobs_url=http://flink-jm:8081 rpc=flink-jm:8081 interval=30s specs=['driving_anomaly_detection', 'algorithm_performance_monitor', 'data_quality_monitor_ingest_latency']`），`docker inspect`：`running restarts=0`。
+- `sudo docker restart hunter-flink-jm` 演练：`09:37:36` 一次 `JobManager REST 暂不可达（Connection refused）`（预期，下一轮重试）→ `09:38:06` 起侧车依次提交三作业，`09:38:14` / `09:38:22` / `09:38:30` 依次 `提交成功`（`JobID 759fdb6a…` / `98b0e7d7…` / `f1f5ebc9…`）→ `flink list -a` 三作业 `RUNNING`，JM 重启到全部恢复约 1 分钟。
+- 三个 Flink 消费组 `data-analytics-telemetry-raw` / `-algo` / `-alert` 均已存在并提交位点（`CURRENT-OFFSET` 15271901 / 15271846 / 15271933，`LAG` 32 / 98 / 32）；`Consumer group '...' has no active members.` 为 Flink FLIP-27 `KafkaSource` 正常表现（分区由 Flink 分配，`group.id` 仅用于检查点提交位点）。
+- `health-check.sh`：**51 PASS / 7 WARN / 0 FAIL**；`Flink 作业健康 - RUNNING=3` PASS，`入库延迟指标键 - P95=1177.0 ms（TTL=282s，窗口 60s）` PASS。
+- 7 条 WARN 中 6 条为既有良性项（`flink-tm` / `flink-job-reconciler` 未定义 healthcheck、`hunter-timescale` / TimescaleDB 未部署独立实例、视频链路 `/rtc/` 502 与 SRS 无活跃流）；唯一真实问题为 `服务错误日志（hunter-vil-forwarder）`（近 15m 60 条 error/Traceback），即本版修复对象。
+
+#### 1.2 根因
+
+- `services/vil-forwarder/app/consumer.py:34-35` 在 `VilForwarderConsumer.__init__` 构造 `KafkaConsumerManager` 时读取 `settings.consumer_batch_size` 与 `settings.consumer_poll_timeout_seconds`，但 `services/vil-forwarder/app/config.py` 的 `Settings` 未定义这两个字段，也无基类继承来源 ⇒ 每次构造消费者即抛 `AttributeError: 'Settings' object has no attribute 'consumer_batch_size'`。
+- 该缺陷自 `22c7197`（2026-10-24，CARLA 仿真 / VIL 数据面三链路新增提交）引入；同仓 `data-collector` / `data-analytics` / `ingest-platform` 的 `Settings` 均各自定义了这两个同名字段，仅 `vil-forwarder` 漏配。此前运行中的旧镜像未重建，缺陷未暴露；V1.30.8 部署 `Step 6` 重建 `hunter/vil-forwarder:0.1.0` 镜像、`Step 11` recreate 容器后触发。
+- 影响：`ConsumerSupervisor` 捕获异常并指数退避重试（封顶 30s），`vil-forwarder` 的 Kafka 消费者永不启动，VIL 数据面（`telemetry_clean` → `carla.{sim_id}.vil_state`）不转发；容器 `/healthz` 不覆盖消费者状态，仍返回 200 / healthy，`health-check.sh` 仅以 WARN（服务错误日志）暴露。
+
+### 2. 变更内容
+
+- `services/vil-forwarder/app/config.py`：`Settings` 新增 `consumer_batch_size: int = 100`、`consumer_poll_timeout_seconds: float = 1.0`（与 `data-collector` / `data-analytics` / `ingest-platform` 同名同义，与 `KafkaConsumerManager` 默认值 100 / 1.0 一致），补齐 `consumer.py` 构造期读取。
+- 新增 `services/vil-forwarder/app/tests/test_consumer_config.py`：monkeypatch 假 `KafkaConsumerManager` 后构造 `VilForwarderConsumer`，断言 `batch_size` / `poll_timeout` 由 `Settings` 正确传入且 `auto_offset_reset == "latest"`，防止字段再次缺失回归。
+
+### 3. 兼容性
+
+- 无契约 / DDL / OpenAPI / Kafka Topic 变更；无 compose / `.env` 变更（两个新字段有默认值，无需在 `.env` 配置；同名环境变量 `CONSUMER_BATCH_SIZE` / `CONSUMER_POLL_TIMEOUT_SECONDS` 可覆盖）。
+- 仅影响 `vil-forwarder` 单服务：部署机只需重建该服务镜像并 recreate 该容器，无需重跑 `install.sh`、无需重启中间件 / Flink / 其它业务服务。
+
+### 4. 验证
+
+| 类别 | 命令 | 结果 |
+|------|------|------|
+| 服务单测 | `.venv\Scripts\python.exe -m pytest services/vil-forwarder/app/tests -q`（`PYTHONPATH` 含 `services/vil-forwarder` 与 `common/python`） | **14 passed**（含新增 `test_consumer_config.py` 1 项） |
+| 属性核对 | 构造 `Settings(_env_file=None)` 并核对 `consumer.py` / `main.py` 引用的全部 `settings.<attr>` | 修复后缺失 0 项（修复前缺 `consumer_batch_size` / `consumer_poll_timeout_seconds`，已复现 `AttributeError`） |
+| 静态检查 | `.venv\Scripts\ruff.exe check services/vil-forwarder/app/config.py services/vil-forwarder/app/tests/test_consumer_config.py` | **All checks passed** |
+| 数据层门禁 | `.venv\Scripts\python.exe scripts/verify_data_layer.py` | **37 项通过，0 失败**（无契约变更） |
+| 基础设施门禁 | `.venv\Scripts\python.exe scripts/verify_infra.py` | **全部校验通过** |
+| 全仓静态扫描（附带发现） | 各服务 `settings.<attr>` ↔ `Settings` + `HunterBaseConfig` 字段静态比对 | 除本版修复项外，另见 `data-analytics` `KafkaLagProbe` 的 `kafka_ssl_*_location` 字段缺失（见 §6 / §8，当前部署不触发） |
+
+### 5. 部署与生效
+
+- 部署机升级（仅重建 `vil-forwarder`，以现场目录 `/opt/HunterCore` 为例）：
+
+  ```bash
+  cd /opt/HunterCore
+  git pull
+  sudo docker compose -f infra/deploy/docker-compose.yml --project-directory . build vil-forwarder
+  sudo docker compose -f infra/deploy/docker-compose.yml --project-directory . up -d vil-forwarder
+  ```
+
+- 生效判据：
+  - `sudo docker logs --since 2m hunter-vil-forwarder 2>&1 | grep -c 'vil_forwarder_consumer_crashed'` → `0`；
+  - `sudo bash -c 'cd /opt/HunterCore && source scripts/common.sh && load_env && kafka_groups_cli --describe --group vil-forwarder | head -n 10'` → 消费组存在、有活跃成员并提交位点；
+  - `sudo bash /opt/HunterCore/scripts/health-check.sh` → `服务错误日志（hunter-vil-forwarder）` WARN 消失（其余 6 条良性 WARN 保持不变）。
+
+### 6. 风险
+
+- 本机无 Docker：修复仅经单测（假 `KafkaConsumerManager` 验证构造期参数接线）与 `ruff` 验证，真实消费恢复需部署机按 §5 上线后看日志与消费组读数确认（待现场回填）。
+- **附带发现（未在本版修复，当前部署不触发）**：`services/data-analytics/app/repositories/pipeline.py:285-287` 的 `KafkaLagProbe.__init__` 读取 `settings.kafka_ssl_ca_location` / `kafka_ssl_cert_location` / `kafka_ssl_key_location`，三者在 `data-analytics` `Settings` 与 `HunterBaseConfig` 中均不存在（基类字段为 `kafka_ssl_cafile` / `kafka_ssl_certfile` / `kafka_ssl_keyfile`）；仅当 `KAFKA_INTERNAL_SECURITY_PROTOCOL` 为 `SSL` / `SASL_SSL` 时进入该分支（当前部署为 `SASL_PLAINTEXT`）。若后续内部 Kafka 改走 TLS，需先修复，否则 data-analytics 积压探测构造时抛 `AttributeError`。
+- `vil-forwarder` 的 `/healthz` 不覆盖消费者状态（本版未改探针）；消费者异常仍依赖日志与 `health-check.sh` 错误日志扫描发现（如需可另增 `/readyz` 消费状态检查）。
+
+### 7. 回滚
+
+- `git revert` 本版提交后按 §5 重建并 recreate `vil-forwarder`（会回到 `AttributeError` 重启环、VIL 数据面不工作）；无 DDL / 数据迁移，无需数据回滚。
+
+### 8. 待办（未闭环，如实标注）
+
+- 部署机执行 §5 升级并回填读数：日志无 `vil_forwarder_consumer_crashed`、`vil-forwarder` 消费组活跃并提交位点、`health-check.sh` 该 WARN 消失。
+- V1.30.8 页面实测（数据分析页 4 个评估面板待生成空态无红错 toast、看板入库延迟 P95 出数与趋势占位）仍待浏览器验收并回填（延自 V1.30.8 §8）。
+- `data-analytics` `KafkaLagProbe` 的 `kafka_ssl_*_location` 字段缺失（仅 `SSL` / `SASL_SSL` 触发，见 §6）待后续版本修复（统一改用 `kafka_ssl_cafile` / `kafka_ssl_certfile` / `kafka_ssl_keyfile`）。
+- 离线评估文档生产者（写入 MinIO `hunter-reports/eval_documents/latest.json` 的 Spark 作业）仍缺失（延自 V1.30.8 §8，非本版范围）。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.9（置顶，原 V1.30.8 保留）。
+- 本文件追加 V1.30.9 条目；V1.30.8 §8「Docker 实机验证」项已由 V1.30.9 §1.1 回填。

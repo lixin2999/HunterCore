@@ -30,6 +30,11 @@ class Settings(HunterBaseConfig):
     vil_session_cache_ttl_ms: int = 1000
     # 消费开关（排障可关闭，不影响 API 健康探针）
     vil_consumer_enabled: bool = True
+    # 消费批大小与拉取超时（与 data-collector / data-analytics / ingest-platform 同名同义；
+    # consumer.py 构造 KafkaConsumerManager 时读取。缺这两个字段会让消费者在构造期抛
+    # AttributeError 并陷入 30s 退避重启环——API /healthz 仍 200，但 VIL 数据面不工作）
+    consumer_batch_size: int = 100
+    consumer_poll_timeout_seconds: float = 1.0
 
     # VIL 是低时延旁路：允许 latest-wins 丢帧，禁止本地磁盘缓冲（避免只读根文件系统写入失败，
     # 也避免把过期位姿在链路恢复后重放过期状态）。显式覆盖共享库的生产默认值。
