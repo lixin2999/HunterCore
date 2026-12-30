@@ -659,7 +659,10 @@ def check_kafka_cli_required_args() -> None:
 FLINK_DIR_OWNER_LINE = re.compile(r'ensure_dir\s+"\$\{DATA_DIR\}/flink"\s+[^"]*"([^"]+)"')
 FLINK_OWNER_FN = re.compile(r"flink_container_owner\(\)\s*\{(.*?)\n\}", re.DOTALL)
 FLINK_OWNER_DEFAULT = re.compile(r"printf '(\d+):(\d+)'")
-#: compose 侧的两条约定（JM 与 TM 各一份）：检查点目录必须落在 bind 卷内
+#: compose 侧的两条约定：检查点目录必须落在 bind 卷内
+#: - checkpoint dir：JM/TM 各一份 + 作业对账侧车 flink-job-reconciler 提交侧一份（V1.30.8：
+#:   作业图在提交进程组装，缺该键则检查点无处落盘、KafkaSource 永不提交位点）
+#: - bind 卷：仅 JM 与 TM 各一份（侧车只传配置、不写检查点，不需要挂数据卷）
 COMPOSE_CHECKPOINT_DIR = "execution.checkpointing.dir: file:///opt/flink/data/checkpoints"
 COMPOSE_FLINK_VOLUME = "${DATA_DIR:-/data}/flink:/opt/flink/data"
 
@@ -724,10 +727,13 @@ def check_flink_checkpoint_owner_contract() -> None:
     compose = ROOT / "infra" / "deploy" / "docker-compose.yml"
     if compose.is_file():
         compose_text = compose.read_text(encoding="utf-8")
-        for needle, want in ((COMPOSE_CHECKPOINT_DIR, 2), (COMPOSE_FLINK_VOLUME, 2)):
+        for needle, want, where in (
+            (COMPOSE_CHECKPOINT_DIR, 3, "JM、TM 与对账侧车 flink-job-reconciler 各一份"),
+            (COMPOSE_FLINK_VOLUME, 2, "JM 与 TM 各一份；侧车不写检查点、不挂数据卷"),
+        ):
             got = compose_text.count(needle)
             if got != want:
-                problems.append(f"compose 侧 {needle!r} 出现 {got} 次（期望 {want}：JM 与 TM 各一份）")
+                problems.append(f"compose 侧 {needle!r} 出现 {got} 次（期望 {want}：{where}）")
     else:
         problems.append("infra/deploy/docker-compose.yml 不存在")
 
@@ -737,7 +743,7 @@ def check_flink_checkpoint_owner_contract() -> None:
         ok(
             "Flink 检查点目录契约三处对齐"
             f"（install.sh 兜底属主 {uid}:{gid} == K8s runAsUser/runAsGroup，"
-            "JM/TM 的 checkpoint dir 均在 bind 卷内）"
+            "JM/TM 的 checkpoint dir 均在 bind 卷内，提交侧车沿用同一目录配置）"
         )
 
 

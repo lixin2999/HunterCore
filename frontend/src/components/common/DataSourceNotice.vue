@@ -5,7 +5,8 @@
  * 契约：PerceptionEvalData / ControlEvalData / SceneCoverageData 均 required
  * `data_source` + `updated_at`，可选 `job_name`、`report_id`；
  * **不存在 available/reason 字段**（仅 dashboard 分块有）——数据不可用时服务端返回
- * 业务错误码（5001/3001），由请求层统一提示，因此本组件只做「来源 + 新鲜度」呈现。
+ * 业务错误码（评估文档未生成为 503/5001，其余 5001/3001 由请求层提示）；评估文档待生成
+ * 由各面板展示 EvalPendingNotice 空态，因此本组件只做「来源 + 新鲜度」呈现。
  */
 import { computed } from 'vue'
 

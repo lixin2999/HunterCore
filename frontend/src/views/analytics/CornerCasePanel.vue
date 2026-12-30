@@ -22,8 +22,11 @@ import {
 } from '@/constants'
 import { useVehicleStore } from '@/stores/vehicle'
 import type { CornerCaseItem, CornerCaseListData, CornerCaseQuery } from '@/types/analytics'
+import { isEvalDocumentPendingError } from '@/utils/analytics-state'
 import { HunterApiError } from '@/utils/error-code'
 import { formatNumber, formatTime } from '@/utils/format'
+
+import EvalPendingNotice from './EvalPendingNotice.vue'
 
 const vehicleStore = useVehicleStore()
 
@@ -37,6 +40,8 @@ const query = reactive<CornerCaseQuery>({
 })
 const loading = ref(false)
 const result = ref<CornerCaseListData | null>(null)
+/** 评估文档尚未生成（503/5001）的待生成提示；非空时隐藏指标区，避免渲染假 0 */
+const pendingMessage = ref<string | null>(null)
 
 const categoryOptions = Object.entries(CORNER_CASE_CATEGORY_LABELS).map(([value, label]) => ({ value, label }))
 const algorithmOptions = Object.entries(CORNER_CASE_ALGORITHM_LABELS).map(([value, label]) => ({ value, label }))
@@ -61,7 +66,15 @@ async function load(): Promise<void> {
   loading.value = true
   try {
     result.value = await fetchCornerCases({ ...query })
+    pendingMessage.value = null
   } catch (error) {
+    if (isEvalDocumentPendingError(error)) {
+      // 文档尚未生成是离线作业未产出的正常降级态：不弹红错 toast，展示待生成空态
+      result.value = null
+      pendingMessage.value = error.message
+      return
+    }
+    pendingMessage.value = null
     ElMessage.error(error instanceof HunterApiError ? error.message : 'Corner Case 数据加载失败')
   } finally {
     loading.value = false
@@ -120,6 +133,9 @@ onMounted(async () => {
       </el-form-item>
     </el-form>
 
+    <EvalPendingNotice v-if="pendingMessage" :message="pendingMessage" :loading="loading" @retry="load" />
+
+    <template v-else>
     <el-row :gutter="12">
       <el-col :span="6">
         <StatCard title="挖掘结果总数" :value="result?.total ?? 0" hint="当前过滤条件下命中数" />
@@ -196,6 +212,7 @@ onMounted(async () => {
       :page-size="query.page_size"
       @current-change="(page: number) => { query.page = page; load() }"
     />
+    </template>
   </div>
 </template>
 

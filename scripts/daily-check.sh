@@ -143,7 +143,7 @@ extra_checks() {
   if command_exists docker && docker info >/dev/null 2>&1; then
     local abnormal=0
     for name in hunter-postgres hunter-redis hunter-kafka hunter-minio hunter-srs hunter-flink-jm \
-      hunter-flink-tm hunter-api-gateway hunter-scene hunter-collector hunter-analytics hunter-ota \
+      hunter-flink-tm hunter-flink-job-reconciler hunter-api-gateway hunter-scene hunter-collector hunter-analytics hunter-ota \
       hunter-remote hunter-vil-forwarder hunter-web; do
       if ! docker inspect "$name" >/dev/null 2>&1; then
         continue

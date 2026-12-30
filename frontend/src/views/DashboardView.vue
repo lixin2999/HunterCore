@@ -28,6 +28,7 @@ import {
 } from '@/constants'
 import { useVehicleStore } from '@/stores/vehicle'
 import type { DashboardData } from '@/types/analytics'
+import { ingestTrendPlaceholder } from '@/utils/analytics-state'
 import { HunterApiError } from '@/utils/error-code'
 import { formatNumber, formatPercent, formatRelativeTime, formatSoc, formatTime } from '@/utils/format'
 
@@ -429,6 +430,22 @@ const ingestLatencyOption = computed<EChartsOption>(() => {
 
 const hasLatencyTrend = computed<boolean>(() => (spark.ingest_latency ?? []).length >= 2)
 
+/**
+ * 趋势面板占位文案（V1.30.8）：旧文案「趋势采样累积中（需 ≥ 2 次轮询）」在
+ * P95 始终为 null（Flink 作业未产出）时误导为「再等等就有」——现按
+ * 管道降级 / 仅 1 次有效采样 / 后端 ingest_latency_reason 三档说明。
+ */
+const latencyTrendPlaceholder = computed(() =>
+  ingestTrendPlaceholder({
+    loaded: dashboard.value !== null,
+    loading: loading.value,
+    sampleCount: (spark.ingest_latency ?? []).length,
+    pipelineAvailable: pipeline.value?.available ?? true,
+    pipelineReason: pipeline.value?.reason,
+    latencyReason: pipeline.value?.ingest_latency_reason,
+  }),
+)
+
 /** 明细表增强：SOC 进度色 */
 function socColor(soc: number | null): string {
   if (soc === null || Number.isNaN(soc)) {
@@ -579,7 +596,12 @@ onMounted(() => {
           :not-merge="false"
           height="300px"
         />
-        <div v-else class="dash__placeholder">趋势采样累积中（需 ≥ 2 次轮询）</div>
+        <div v-else class="dash__placeholder">
+          <div class="dash__placeholder-title">{{ latencyTrendPlaceholder.title }}</div>
+          <div v-if="latencyTrendPlaceholder.detail" class="dash__placeholder-detail">
+            {{ latencyTrendPlaceholder.detail }}
+          </div>
+        </div>
       </div>
     </section>
 
@@ -787,11 +809,28 @@ onMounted(() => {
 
 .dash__placeholder {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   height: 300px;
+  padding: 0 28px;
+  text-align: center;
   color: rgba(148, 197, 233, 0.55);
   font-size: 13px;
+}
+
+.dash__placeholder-title {
+  color: #9fb6d6;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dash__placeholder-detail {
+  max-width: 560px;
+  line-height: 1.7;
+  color: rgba(148, 197, 233, 0.62);
+  word-break: break-word;
 }
 
 /* 明细表（深色） */

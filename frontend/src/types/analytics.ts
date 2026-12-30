@@ -1,7 +1,8 @@
 /**
  * 数据分析（data-analytics）类型（一）：报告 + 看板
  * 来源：contracts/openapi/data-analytics.yaml —— 字段名与契约完全一致（snake_case）。
- * 说明：各项 `available` 标记表示 Flink/Spark 结果不可用时降级返回（data_source 标识来源）。
+ * 说明：仅 dashboard 分块带 `available`/`reason` 降级标记；评估响应只带 data_source/job_name/updated_at
+ * （评估文档尚未生成时服务端返回 503 + code=5001「……文档尚未生成」，由各面板按待生成空态处理）。
  */
 
 /** 报告类型（5 类标准模板，不可新增） */

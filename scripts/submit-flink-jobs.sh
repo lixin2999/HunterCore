@@ -15,6 +15,10 @@
 #   幂等：先 `flink list` 按作业名去重（RUNNING/RESTARTING 中已存在则跳过），
 #       可安全重复执行；Step 11 每次启动服务后自动调用（容器 recreate 会冲掉作业，
 #       本脚本即恢复手段——这也是它独立成脚本的原因：运维可在不跑 install.sh 的情况下单独重提）。
+#   V1.30.8 起 compose 另起常驻侧车 flink-job-reconciler（Step 11.2 在首次提交成功后启动）：
+#       它周期读取 JM REST /jobs/overview，作业缺失/终态时自动用同一 `flink run` 命令重提。
+#       本脚本仍保留为首次提交与手动恢复入口；执行 `--force` 前请先停侧车
+#       （compose stop flink-job-reconciler），避免无去重并发提交产生同名作业。
 #
 #   ⚠ 提交在 flink-jm 容器内进行（`docker exec … flink run -d -pym …`）：
 #     - `-pym` 依赖镜像内置 CPython 与 `python` 软链（官方纯 JVM 镜像必报
@@ -76,7 +80,8 @@ HunterCore Flink 流作业提交脚本（compose 单机形态）
     既不计入去重判据也不占失败详情；
   - 提交失败先看本脚本末尾输出的 docker logs 摘要，再对照巡检 ⑭/⑮（作业数、检查点目录属主）；
   - 作业镜像改动后需重新构建并 recreate flink-jm/flink-tm（standalone 无 HA，recreate 即丢作业），
-    随后重跑本脚本恢复。
+    随后重跑本脚本恢复（V1.30.8 起 compose 侧车 flink-job-reconciler 也会自动补提；
+    --force 前请先 compose stop flink-job-reconciler，避免并发重复提交）。
 EOF
 }
 

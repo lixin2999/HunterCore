@@ -1695,6 +1695,13 @@ step_11_start_services() {
     log_error "Flink 作业提交失败：看上方 submit-flink-jobs.sh 输出的排查建议；修复后可单独重跑 bash ${SUBMIT_FLINK_JOBS_SH}（不需重跑整步）"
     return 1
   }
+  # V1.30.8：起对账侧车 flink-job-reconciler（在首次提交成功后启动，避免并发提交）：
+  #   standalone Flink 无 HA，flink-jm 容器 OOM/宿主机重启/--force-recreate 后 JobGraph 全丢；
+  #   侧车按 JM REST /jobs/overview 对账，作业缺失或终态时自动幂等重提，看板不再恒显 `-` 与「组不存在」。
+  #   侧车起不来不阻塞部署（restart: unless-stopped 自动重试），日志：docker logs hunter-flink-job-reconciler。
+  if ! hc_run_logged "启动 Flink 作业对账侧车" compose up -d flink-job-reconciler; then
+    log_warn "Flink 作业对账侧车启动失败（不影响当前已提交作业；排查：docker compose ps / docker logs hunter-flink-job-reconciler）"
+  fi
 
   # 11.3 业务服务（场景 / OTA / 远程操控 / 车辆接入 provisioning）
   hc_run_logged "启动 scene-service ota-service remote-control vehicle-service" \

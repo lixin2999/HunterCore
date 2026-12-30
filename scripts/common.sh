@@ -452,6 +452,7 @@ C_MINIO="hunter-minio"
 C_SRS="hunter-srs"
 C_FLINK_JM="hunter-flink-jm"
 C_FLINK_TM="hunter-flink-tm"
+C_FLINK_RECONCILER="hunter-flink-job-reconciler"
 C_API_GATEWAY="hunter-api-gateway"
 C_SCENE="hunter-scene"
 C_COLLECTOR="hunter-collector"
@@ -462,7 +463,7 @@ C_VIL="hunter-vil-forwarder"
 C_WEB="hunter-web"
 C_INGEST="hunter-ingest-platform"
 export C_POSTGRES C_TIMESCALE C_REDIS C_ZOOKEEPER C_KAFKA C_MINIO C_SRS \
-  C_FLINK_JM C_FLINK_TM C_API_GATEWAY C_SCENE C_COLLECTOR C_ANALYTICS C_OTA C_REMOTE C_VIL \
+  C_FLINK_JM C_FLINK_TM C_FLINK_RECONCILER C_API_GATEWAY C_SCENE C_COLLECTOR C_ANALYTICS C_OTA C_REMOTE C_VIL \
   C_WEB C_INGEST
 
 # compose <args...>：在 APP_DIR 下执行 docker compose（自动选择生产或部署包编排文件）

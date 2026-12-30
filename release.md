@@ -10156,3 +10156,98 @@ Date：2026-12-24
 
 - `README.md`：版本要点新增 V1.30.7（置顶，原 V1.30.6 保留）；门禁行标注 V1.30.7 复验通过（无契约变更）。
 - 配套仓库：HunterSim `release.md` 追加 V3.12.12（README/user_manual/deployment_and_operations/docs 同步）；HunterEdge `release.md` 追加 V0.5.9（README/User_Manual/Deployment_Guide 同步）。
+
+## V1.30.8（Date：2026-12-30）
+
+**数据分析页评估面板「文档尚未生成」红错 toast / 运营看板「入库延迟 P95 恒 `-`、趋势占位误报、3 个 Flink 消费组未判定」修复：前端降级展示 + compose Flink 作业对账侧车（无契约 / DDL 变更）**
+
+### 1. 背景与根因
+
+- **数据分析页 4 个红错 toast**：`/api/v1/analytics/{perception,control,scene/coverage,corner-cases}` 在 MinIO `hunter-reports/eval_documents/latest.json` 尚未产出时，按契约返回 HTTP 503 + `code=5001`「……文档尚未生成」（`test_analysis_query_endpoints.py` 已固化该契约；仓内 `spark-jobs/` 尚无该离线文档的生产者）。旧版 `AnalyticsView.vue` 五个 `<el-tab-pane>` 全部随页面挂载（非 lazy），四个评估面板在 `onMounted` 并发请求并直接在 `catch` 里 `ElMessage.error`，于是打开页面即弹 4 条红错；同时 `ControlPanel` 在 `result === null` 时仍把「整体判定」渲染成「未通过」，其它面板渲染 0 / 空表，形成假指标。
+- **运营看板三项异常**：compose 单机 Flink 为 standalone 形态、无 HA / 无持久化 job store，仅靠 `flink-jm` 容器 `restart: unless-stopped`；`flink-jm` 一旦因 OOM、宿主机重启或 `--force-recreate` 重建，已提交的 3 个 PyFlink 作业 JobGraph 全部丢失，此前只有 `install.sh` Step 11 会调用 `scripts/submit-flink-jobs.sh` 提交，运行期再无人重提。作业停跑后：
+  - 3 个 PyFlink 消费组（`data-analytics-telemetry-raw` / `-algo` / `-alert`）从未注册或位点过期 ⇒ Kafka 积压面板 3 组显示「未判定 · 组不存在」（另有已知组 `data-analytics-algorithm-metrics=0`、`data-analytics-carla=0` 正常出数）；
+  - `data_quality_monitor_ingest_latency` 停止写 Redis `analytics:ingest_latency`（TTL 300s）⇒ 看板「入库延迟 P95」为 `-`，副文案透出后端 `ingest_latency_reason`（键不存在或已过期）；
+  - 「入库延迟趋势（轮询快照）」占位文案硬编码为「趋势采样累积中（需 ≥ 2 次轮询）」，在 P95 恒为 null（0 次有效采样）时误导为「再等等就有」。
+
+### 2. 变更内容
+
+#### 2.1 前端：评估文档待生成空态（Issue 1）
+
+- 新增 `frontend/src/utils/analytics-state.ts`：
+  - `isEvalDocumentPendingError(error)`：仅当 `HunterApiError` 且 `code === 5001`、`httpStatus === 503`、`message` 含「文档尚未生成」时判为正常降级态；其它错误仍走 `ElMessage.error` 提示。
+  - `ingestTrendPlaceholder(input)`：入库延迟趋势占位纯函数（未加载/加载中、管道降级、仅 1 次有效采样、无有效样本并透出 `ingest_latency_reason` 四档）。
+- 新增 `frontend/src/views/analytics/EvalPendingNotice.vue`：`el-alert type="info"` 展示服务端原始 message、MinIO 文档路径说明与「重新查询」按钮。
+- `AnalyticsView.vue`：五个页签均加 `lazy`（仅挂载当前激活页签，避免打开页面并发触发全部评估请求）；修正过期的 `available` 字段注释。
+- `PerceptionPanel.vue` / `ControlPanel.vue` / `CoveragePanel.vue` / `CornerCasePanel.vue`：新增 `pendingMessage` 状态；命中文档待生成错误时清空 `result`、不弹 toast、展示 `EvalPendingNotice` 并隐藏指标区（`ControlPanel` 整体判定卡在 `result === null` 时显示 `-` / `info` / `暂无评估结果` 而非「未通过」）；点击重新查询或修改条件再次查询成功后恢复指标区。后端 503/5001 契约与测试不变。
+- 修正 `frontend/src/types/analytics.ts`、`frontend/src/components/common/DataSourceNotice.vue` 中关于 `available` 字段的过期注释。
+
+#### 2.2 前端：看板趋势占位与提示（Issue 2）
+
+- `DashboardView.vue`：接入 `ingestTrendPlaceholder`，按 `loaded/loading`、`sampleCount = spark.ingest_latency.length`（`pushSpark` 跳过 null，因此是有效采样数）、`pipeline.available/reason`、`pipeline.ingest_latency_reason` 生成标题 + 说明；占位区改为可换行编辑式排版（`dash__placeholder-title` / `dash__placeholder-detail`），不再在 P95 缺失时声称「趋势采样累积中（需 ≥ 2 次轮询）」。
+
+#### 2.3 compose Flink 作业对账侧车（Issue 2 根因治理）
+
+- 新增 `flink-jobs/hunter_flink/reconciler.py`（仅标准库：`urllib.request` / `subprocess` / `json` / `logging`）：
+  - `JOB_SPECS` 与 `scripts/submit-flink-jobs.sh` 及各 `*_job.py` 的 `env.execute(...)` 同源：`hunter_flink.detection_job:driving_anomaly_detection`、`hunter_flink.algorithm_performance_job:algorithm_performance_monitor`、`hunter_flink.ingest_latency_job:data_quality_monitor_ingest_latency`。
+  - 周期读取 JM REST `GET /jobs/overview`：作业名为 RUNNING 或过渡态（INITIALIZING / CREATED / RESTARTING / RECONCILING / FAILING / CANCELLING / SUSPENDED 等非终态）即视为存在，不重复提交（同名作业只要有一个非终态实例即视为存在，避免过渡期同名双跑分摊分区）；缺失或全部处于终态（FAILED / CANCELED / FINISHED）时调用 `flink run -d -m <rpc> -pym <module>` 重提。
+  - 每作业独立指数退避：起始 `FLINK_JOB_RECONCILE_RETRY_SECONDS`（默认 60s），逐次倍增至 `FLINK_JOB_RECONCILE_RETRY_MAX_SECONDS`（默认 600s），观察到作业存在即清零；REST 暂不可达（JM 启动中）仅告警不退出；环境变量非法直接在启动时报错退出（exit=2）。
+  - 环境变量：`FLINK_JOBMANAGER_URL`（默认 `http://flink-jm:8081`）、`FLINK_JOBMANAGER_RPC`（默认 `flink-jm:8081`）、`FLINK_RECONCILE_INTERVAL_SECONDS`（默认 30）。
+- `infra/deploy/docker-compose.yml` 新增服务 `flink-job-reconciler`（`container_name: hunter-flink-job-reconciler`）：复用 `hunter-flink/jobs:2.1.1` 镜像（内置 python + `hunter_flink` + `flink` CLI + Kafka 连接器），默认入口下 `command: ["python", "-m", "hunter_flink.reconciler"]`；`depends_on: flink-jm: service_healthy`；与 `flink-jm` 同一套 Kafka/Redis 连接项 + `FLINK_CHECKPOINTING_INTERVAL_MS`；`FLINK_PROPERTIES` 带 `jobmanager.rpc.address: flink-jm` 与 `execution.checkpointing.dir: file:///opt/flink/data/checkpoints`（作业图在提交侧进程组装，缺该键则检查点无处落盘、KafkaSource 永不提交位点）；只读目录挂载 `./flink-jobs/hunter_flink:/opt/hunter/jobs/hunter_flink:ro`（与 `flink-jm` 同一份宿主机源码，存量部署未重建镜像也能直接生效；挂目录而非单文件，避免旧镜像缺目标文件时被 Docker 建为目录）；不挂数据卷；`restart: unless-stopped`；资源限额 1 CPU / 1G。
+- `infra/deploy/.env.example`：新增 `FLINK_RECONCILE_INTERVAL_SECONDS` / `FLINK_JOB_RECONCILE_RETRY_SECONDS` / `FLINK_JOB_RECONCILE_RETRY_MAX_SECONDS` 注释与默认值。
+- `scripts/install.sh` Step 11.2：`submit-flink-jobs.sh` 成功后再 `compose up -d flink-job-reconciler`（避免首次提交并发；侧车起不来仅 `log_warn`，不阻塞部署，`restart: unless-stopped` 自动重试）。
+- `scripts/verify_infra.py`：检查点目录契约改为 `COMPOSE_CHECKPOINT_DIR` 出现 3 次（JM、TM、提交侧车 flink-job-reconciler 各一份），`COMPOSE_FLINK_VOLUME` 仍为 2 次（侧车不写检查点、不挂数据卷）。
+- `scripts/common.sh`（新增 `C_FLINK_RECONCILER`）、`scripts/health-check.sh`（`EXPECTED_CONTAINERS` 纳入 `hunter-flink-job-reconciler`；0 作业恢复提示补充先看侧车日志）、`scripts/daily-check.sh`、`scripts/collect-logs.sh`（纳入侧车日志收集）；`scripts/submit-flink-jobs.sh` 注释说明侧车自动重提与 `--force` 前先停侧车。
+- 新增 `flink-jobs/tests/test_reconciler.py`（28 项）：非终态/终态判定、同名多实例、缺 `jobs` 列表报错、仅补缺失作业、REST 不可达容错、退避与封顶与恢复清零、`flink run` 命令拼装与失败分支、环境变量默认/覆盖/非法值、作业清单与 `env.execute`/`submit-flink-jobs.sh` 三处对账、compose 侧车契约（镜像/命令/环境变量/检查点目录/只读目录挂载/数据卷计数）、Step 11 启动顺序、`verify_infra.py` 计数。
+
+### 3. 兼容性
+
+- 无契约 / DDL / OpenAPI / Kafka Topic 变更；后端 `/api/v1/analytics/*` 响应与 503/5001 错误契约不变；已部署前端升级后仅展示层变化。
+- 新增 compose 服务不改变既有服务端口与网络；`hunter-flink/jobs:2.1.1` 镜像标签不变（侧车只读目录挂载使未重建镜像的部署也能运行对账器；新部署仍按 Step 6 正常构建）。
+- 已有 `.env` 无需新增必填项：三个 `FLINK_*RECONCILE*` 变量均有 compose 默认值（30 / 60 / 600），留空或未配置即可。
+
+### 4. 验证
+
+| 类别 | 命令 | 结果 |
+|------|------|------|
+| 后端单测 | `.venv\Scripts\python.exe -m pytest flink-jobs/tests services/data-analytics/app/tests -q` | **251 passed, 1 skipped**（flink-jobs 122 passed / 1 skipped，含新增 `test_reconciler.py` 28 项；data-analytics 129 passed） |
+| 顶层单测 | `.venv\Scripts\python.exe -m pytest tests -m unit -q` | **17 passed, 100 deselected** |
+| 前端检查 | `cd frontend && npm run build`（含 `vue-tsc --noEmit -p tsconfig.json` 与 `vite build`） | **通过**（类型检查 0 错，2368 modules 构建成功） |
+| 基础设施门禁 | `.venv\Scripts\python.exe scripts/verify_infra.py` | **全部校验通过**（exit=0；含 Flink 检查点目录契约 3/2 计数） |
+| 数据层门禁 | `.venv\Scripts\python.exe scripts/verify_data_layer.py` | **37 项通过，0 失败** |
+| 静态检查 | `.venv\Scripts\ruff.exe check --select E,F,W --line-length 120 flink-jobs/hunter_flink/reconciler.py flink-jobs/tests/test_reconciler.py scripts/verify_infra.py` | **All checks passed** |
+
+### 5. 部署与生效
+
+- 部署机升级：`git pull` →（建议）`sudo bash scripts/install.sh --step 6 -y` 重建镜像 → `sudo bash scripts/install.sh --step 11 -y`（会幂等提交作业并在成功后启动侧车）；只想补起侧车时：`sudo docker compose -f infra/deploy/docker-compose.yml --project-directory . up -d flink-job-reconciler`，前端按既有方式重建/发布 `web-portal`。
+- 现场已部署机立即恢复（不重装）：
+  - 查作业：`sudo docker exec hunter-flink-jm flink list -a`；
+  - 重提作业：`sudo bash scripts/submit-flink-jobs.sh`（幂等；`--force` 前先停侧车）；
+  - 起侧车：`sudo docker compose -f infra/deploy/docker-compose.yml --project-directory . up -d flink-job-reconciler`，看日志 `sudo docker logs hunter-flink-job-reconciler --tail=100`；
+  - 巡检：`sudo bash scripts/health-check.sh`（⑭ Flink 作业数、⑯ 入库延迟指标键；另查侧车容器运行状态）。
+- 生效判据：`flink list -a` 三作业 `RUNNING`；Kafka 消费组 `data-analytics-telemetry-raw` / `-algo` / `-alert` 注册并提交位点（看板 3 组不再「组不存在」）；等待作业完成检查点后 Redis `analytics:ingest_latency` 出现、看板「入库延迟 P95」出数且趋势图累计 ≥ 2 次采样后绘制；数据分析页 4 个评估面板在离线文档产出前显示蓝色待生成提示且无红错 toast（文档产出后自动恢复指标）。
+- 数据分析页的评估文档由离线评估作业写入 MinIO `hunter-reports/eval_documents/latest.json`（本仓 `spark-jobs/` 当前无生产者，属既有缺口）；侧车只负责 Flink 流作业恢复，不产出评估文档。
+
+### 6. 风险
+
+- **侧车未在本机 Docker 实机运行**（本机无 Docker、无 PyFlink 运行时）：镜像默认入口对 `FLINK_PROPERTIES` 的应用与 `flink run -pym` 提交能力仅做官方 `apache/flink-docker` 入口脚本核读与单测打桩，首次上线需按 §5 看侧车日志确认三作业提交成功。
+- 侧车只读目录挂载依赖 compose 项目目录下存在 `flink-jobs/hunter_flink/`（与 `flink-jm` 既有 `./flink-jobs:/opt/flink/jobs:ro` 挂载同一前提）；若旧部署机未 `git pull` 同步该目录（缺 `reconciler.py`），侧车会因找不到模块重启（`restart: unless-stopped` 循环），同步代码后重启即可。
+- `flink-jm` 重启后三作业由侧车在下一轮对账（默认 ≤30s）重提，再经作业启动与检查点周期（`FLINK_CHECKPOINTING_INTERVAL_MS`，默认 10s）消费组与 Redis 指标键才恢复；`analytics:ingest_latency` TTL 300s，正常恢复期内可续上，期间看板显示 `-` 与原因说明属预期。
+- 退避上限 600s 意味着作业持续提交失败时最坏 10 分钟才重试一次（防止风暴）；提交期配置错误请直接看侧车日志。
+- 侧车运行期间人工执行 `submit-flink-jobs.sh --force` 可能并发提交出同名作业（同一消费组被两个作业分摊分区）；脚本注释已提示先 `compose stop flink-job-reconciler`。
+- 前端无单测运行器（仅 `vue-tsc` / `vite build`），占位文案与 503 判定逻辑仅经类型检查与构建验证，交互表现待页面实测。
+
+### 7. 回滚
+
+- 停用对账侧车：`sudo docker compose -f infra/deploy/docker-compose.yml --project-directory . stop flink-job-reconciler`（其余服务不受影响，手动恢复仍用 `submit-flink-jobs.sh`）。
+- 前后端代码回退：`git revert` 本次提交后重建 `web-portal`；如已手工创建侧车容器，执行 `compose rm -sf flink-job-reconciler`。无 DDL / 数据迁移，无需数据回滚。
+
+### 8. 待办（未闭环，如实标注）
+
+- Docker 实机验证：`flink-job-reconciler` 启动（入口 + `FLINK_PROPERTIES` + `flink run`）、杀死/重建 `flink-jm` 后自动重提三作业的演练、`health-check.sh` 新容器项与侧车日志输出，待部署环境执行并回填读数。
+- 页面实测：数据分析页 4 面板待生成空态（无红错 toast、无假指标、重新查询可用）与看板入库延迟趋势占位三档文案，待浏览器验收。
+- 离线评估文档生产者（写入 MinIO `hunter-reports/eval_documents/latest.json` 的 Spark 作业）仍缺失，评估面板在补齐前持续显示待生成提示（延自既有缺口，本版以友好降级处理）。
+
+### 9. 文档同步
+
+- `README.md`：版本要点新增 V1.30.8（置顶，原 V1.30.7 保留）。
+- 本文件追加 V1.30.8 条目。

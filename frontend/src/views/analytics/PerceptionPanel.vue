@@ -16,8 +16,11 @@ import StatCard from '@/components/common/StatCard.vue'
 import { OBJECT_TYPE_LABELS, PERCEPTION_METRIC_LABELS } from '@/constants'
 import { useVehicleStore } from '@/stores/vehicle'
 import type { EvalQuery, PerceptionEvalData, PerceptionMetrics } from '@/types/analytics'
+import { isEvalDocumentPendingError } from '@/utils/analytics-state'
 import { HunterApiError } from '@/utils/error-code'
 import { formatNumber, formatTime } from '@/utils/format'
+
+import EvalPendingNotice from './EvalPendingNotice.vue'
 
 const vehicleStore = useVehicleStore()
 
@@ -25,6 +28,8 @@ const query = reactive<EvalQuery>({ vehicle_id: undefined })
 const timeRange = ref<[number, number] | null>(null)
 const loading = ref(false)
 const result = ref<PerceptionEvalData | null>(null)
+/** 评估文档尚未生成（503/5001）的待生成提示；非空时隐藏指标区，避免渲染假 0 / 假失败 */
+const pendingMessage = ref<string | null>(null)
 
 /** 指标行（键顺序与 PERCEPTION_METRIC_LABELS 对齐） */
 const metricRows = computed(() =>
@@ -60,7 +65,15 @@ async function load(): Promise<void> {
   try {
     const [start, end] = timeRange.value ?? []
     result.value = await fetchPerceptionEval({ ...query, start_time: start, end_time: end })
+    pendingMessage.value = null
   } catch (error) {
+    if (isEvalDocumentPendingError(error)) {
+      // 文档尚未生成是离线作业未产出的正常降级态：不弹红错 toast，展示待生成空态
+      result.value = null
+      pendingMessage.value = error.message
+      return
+    }
+    pendingMessage.value = null
     ElMessage.error(error instanceof HunterApiError ? error.message : '感知评估数据加载失败')
   } finally {
     loading.value = false
@@ -101,6 +114,9 @@ onMounted(async () => {
       </el-form-item>
     </el-form>
 
+    <EvalPendingNotice v-if="pendingMessage" :message="pendingMessage" :loading="loading" @retry="load" />
+
+    <template v-else>
     <DataSourceNotice
       :data-source="result?.data_source"
       :job-name="result?.job_name"
@@ -152,6 +168,7 @@ onMounted(async () => {
         <EchartBase :option="byObjectTypeOption" :loading="loading" height="300px" />
       </el-col>
     </el-row>
+    </template>
   </div>
 </template>
 

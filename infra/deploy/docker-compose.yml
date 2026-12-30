@@ -440,6 +440,61 @@ services:
       resources:
         limits: { cpus: "4", memory: 8G }     # 开发 scale 1，生产 2+（--scale flink-tm=N）
 
+  # ---------- 8b. Flink 流作业对账侧车（V1.30.8）：JM 重启/重建后自动重提三作业 ----------
+  # 背景（现场实例）：compose 单机 Flink 是 standalone（无 HA / 无持久化 job store），
+  #   flink-jm 容器因 OOM、宿主机重启（restart: unless-stopped 拉起容器）或 --force-recreate
+  #   重建后，已提交 JobGraph 全部丢失；此前仅 install.sh Step 11 调 submit-flink-jobs.sh，
+  #   运行期 JM 一重启就再无人重提 ⇒ 3 个作业消费组不存在、analytics:ingest_latency 键过期
+  #   ⇒ 看板「入库延迟 P95」恒为 `-`、Kafka 积压面板 3 组显示「未判定 · 组不存在」。
+  # 职责：复用同一镜像（内置 python + hunter_flink + flink CLI + Kafka 连接器），每
+  #   FLINK_RECONCILE_INTERVAL_SECONDS 秒读 JM REST /jobs/overview；作业缺失或全部终态时
+  #   以 `flink run -d -m flink-jm:8081 -pym <module>` 重提（单作业独立指数退避，避免风暴）。
+  # 启动顺序：install.sh Step 11.2 在 submit-flink-jobs.sh 成功后再起本服务，避免与首次提交并发；
+  #   hunter_flink 目录只读挂载（与 flink-jm 同一份宿主机源码），未重建镜像的存量部署也能直接生效
+  #   （仍建议 Step 6 重建镜像；单文件挂载在旧镜像缺目标文件时可能被 Docker 建成目录，故挂目录）。
+  # ⚠ FLINK_PROPERTIES 必须带 execution.checkpointing.dir（与 JM/TM 同值）：作业图在提交侧
+  #   组装，缺该键则检查点无处落盘、KafkaSource 永不提交位点。
+  flink-job-reconciler:
+    image: hunter-flink/jobs:2.1.1
+    build:
+      context: .
+      dockerfile: flink-jobs/Dockerfile
+    container_name: hunter-flink-job-reconciler
+    command: ["python", "-m", "hunter_flink.reconciler"]
+    depends_on:
+      flink-jm:
+        condition: service_healthy
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jm
+        classloader.check-leaked-classloader: false
+        execution.checkpointing.dir: file:///opt/flink/data/checkpoints
+      TZ: ${TZ:-Asia/Shanghai}
+      # 与 flink-jm 同一套作业连接项（提交期在侧车进程求值并写入 JobGraph，缺凭据=提交期失败）
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_SECURITY_PROTOCOL: ${KAFKA_INTERNAL_SECURITY_PROTOCOL:-SASL_PLAINTEXT}
+      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-SCRAM-SHA-512}
+      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USER}
+      KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_DB: ${REDIS_DB:-0}
+      FLINK_CHECKPOINTING_INTERVAL_MS: ${FLINK_CHECKPOINTING_INTERVAL_MS:-}
+      FLINK_JOBMANAGER_URL: http://flink-jm:8081
+      FLINK_JOBMANAGER_RPC: flink-jm:8081
+      FLINK_RECONCILE_INTERVAL_SECONDS: ${FLINK_RECONCILE_INTERVAL_SECONDS:-30}
+      FLINK_JOB_RECONCILE_RETRY_SECONDS: ${FLINK_JOB_RECONCILE_RETRY_SECONDS:-60}
+      FLINK_JOB_RECONCILE_RETRY_MAX_SECONDS: ${FLINK_JOB_RECONCILE_RETRY_MAX_SECONDS:-600}
+    volumes:
+      - ./flink-jobs/hunter_flink:/opt/hunter/jobs/hunter_flink:ro
+    restart: unless-stopped
+    networks: [hunter-net]
+    logging: *default-logging
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 1G }
+
   # ===================================================================
   # 业务服务层（image: ${IMAGE_PREFIX:-hunter}/{name}:${VERSION}；多阶段 distroless，/healthz 探针）
   # ===================================================================

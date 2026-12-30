@@ -17,8 +17,11 @@ import StatCard from '@/components/common/StatCard.vue'
 import { COMPARATOR_LABELS, CONTROL_METRIC_LABELS } from '@/constants'
 import { useVehicleStore } from '@/stores/vehicle'
 import type { ControlEvalData, ControlMetrics, EvalQuery } from '@/types/analytics'
+import { isEvalDocumentPendingError } from '@/utils/analytics-state'
 import { HunterApiError } from '@/utils/error-code'
 import { formatNumber, formatTime } from '@/utils/format'
+
+import EvalPendingNotice from './EvalPendingNotice.vue'
 
 const vehicleStore = useVehicleStore()
 
@@ -26,6 +29,8 @@ const query = reactive<EvalQuery>({ vehicle_id: undefined })
 const timeRange = ref<[number, number] | null>(null)
 const loading = ref(false)
 const result = ref<ControlEvalData | null>(null)
+/** 评估文档尚未生成（503/5001）的待生成提示；非空时隐藏指标区，避免渲染假 0 / 假「未通过」 */
+const pendingMessage = ref<string | null>(null)
 
 interface ThresholdRow {
   name: string
@@ -76,7 +81,15 @@ async function load(): Promise<void> {
   try {
     const [start, end] = timeRange.value ?? []
     result.value = await fetchControlEval({ ...query, start_time: start, end_time: end })
+    pendingMessage.value = null
   } catch (error) {
+    if (isEvalDocumentPendingError(error)) {
+      // 文档尚未生成是离线作业未产出的正常降级态：不弹红错 toast，展示待生成空态
+      result.value = null
+      pendingMessage.value = error.message
+      return
+    }
+    pendingMessage.value = null
     ElMessage.error(error instanceof HunterApiError ? error.message : '控制评估数据加载失败')
   } finally {
     loading.value = false
@@ -117,6 +130,9 @@ onMounted(async () => {
       </el-form-item>
     </el-form>
 
+    <EvalPendingNotice v-if="pendingMessage" :message="pendingMessage" :loading="loading" @retry="load" />
+
+    <template v-else>
     <DataSourceNotice
       :data-source="result?.data_source"
       :job-name="result?.job_name"
@@ -139,10 +155,9 @@ onMounted(async () => {
       <el-col :span="6">
         <StatCard
           title="整体判定"
-          :value="result?.overall_pass ? '通过' : '未通过'"
-          :tone="result?.overall_pass ? 'success' : 'danger'"
-         
-          hint="overall_pass"
+          :value="result === null ? '-' : result.overall_pass ? '通过' : '未通过'"
+          :tone="result === null ? 'info' : result.overall_pass ? 'success' : 'danger'"
+          :hint="result === null ? '暂无评估结果' : 'overall_pass'"
         />
       </el-col>
       <el-col :span="6">
@@ -182,6 +197,7 @@ onMounted(async () => {
         <EchartBase :option="compareOption" :loading="loading" height="320px" />
       </el-col>
     </el-row>
+    </template>
   </div>
 </template>
 
